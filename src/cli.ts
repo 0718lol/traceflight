@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { exportTraceToEvalSuite, runEvalSuite, type EvalSuite } from './core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from './core/exporter.js';
+import { exportTraceToOtlpJson } from './core/otel-exporter.js';
 import { buildDemoSpans } from './demo/seed-traces.js';
+import { TraceFlightMcpServer } from './mcp-server/traceflight-mcp.js';
 import { McpStdioInterceptor } from './proxy/mcp-stdio.js';
 import { TraceProxyServer } from './proxy/proxy-server.js';
 import { StudioServer } from './server/studio-server.js';
@@ -16,7 +20,10 @@ interface CliFlags {
   host: string;
   dataFile: string;
   traceId?: string;
-  format: 'markdown' | 'test';
+  format: 'markdown' | 'test' | 'otlp' | 'eval';
+  mode: 'mock' | 'live';
+  json: boolean;
+  demo: boolean;
 }
 
 function parseArgs(argv: string[]): CliFlags {
@@ -32,7 +39,10 @@ function parseArgs(argv: string[]): CliFlags {
   let host = process.env.TRACEFLIGHT_HOST ?? '127.0.0.1';
   let dataFile = process.env.TRACEFLIGHT_DATA ?? join(process.cwd(), '.traceflight', 'traces.jsonl');
   let traceId: string | undefined;
-  let format: 'markdown' | 'test' = 'markdown';
+  let format: CliFlags['format'] = 'markdown';
+  let mode: 'mock' | 'live' = 'mock';
+  let json = false;
+  let demo = false;
 
   for (let i = 0; i < flagTokens.length; i++) {
     const token = flagTokens[i]!;
@@ -48,24 +58,46 @@ function parseArgs(argv: string[]): CliFlags {
       traceId = flagTokens[++i]!;
     } else if (token === '--format' && flagTokens[i + 1]) {
       const f = flagTokens[++i];
-      if (f === 'test' || f === 'markdown') format = f;
+      if (f === 'test' || f === 'markdown' || f === 'otlp' || f === 'eval') format = f;
+    } else if (token === '--mode' && flagTokens[i + 1]) {
+      const m = flagTokens[++i];
+      if (m === 'mock' || m === 'live') mode = m;
+    } else if (token === '--json') {
+      json = true;
+    } else if (token === '--demo') {
+      demo = true;
     } else {
       args.push(token);
     }
   }
 
-  return { command, args, passthroughArgs, proxyPort, uiPort, host, dataFile, traceId, format };
+  return {
+    command,
+    args,
+    passthroughArgs,
+    proxyPort,
+    uiPort,
+    host,
+    dataFile,
+    traceId,
+    format,
+    mode,
+    json,
+    demo,
+  };
 }
 
 function printHelp(): void {
   console.log(`
-TraceFlight — Local-first AI Agent Flight Recorder & Time-Travel Debugger
+TraceFlight v1.0 — Local-first AI Agent & MCP Flight Recorder, Context X-Ray & CI Eval Gate
 
 Usage:
   traceflight start [options]                 Start streaming LLM + MCP HTTP proxy & Studio UI
   traceflight demo  [options]                 Start with pre-seeded Agent + MCP failure traces
+  traceflight serve-mcp [--demo] [--data]     Run TraceFlight as an MCP server for Claude Code / Cursor
   traceflight mcp [opts] -- <cmd> [args...]   Wrap any stdio MCP server & record JSON-RPC calls
-  traceflight export <traceId> [opts]         Export redacted Markdown postmortem or regression test
+  traceflight eval <suite.json> [options]     Run executable CI regression eval gate (exit 0/1)
+  traceflight export <traceId> [opts]         Export markdown | test | otlp | eval
   traceflight stats [options]                 Print summary of recorded local traces
 
 Options:
@@ -74,7 +106,10 @@ Options:
   --host <addr>         Bind address (default: 127.0.0.1)
   --data <path>         JSONL WAL file path (default: ./.traceflight/traces.jsonl)
   --trace-id <id>       Trace ID to group MCP stdio spans
-  --format <type>       Export format: markdown | test (default: markdown)
+  --format <type>       Export format: markdown | test | otlp | eval (default: markdown)
+  --mode <mode>         Eval execution mode: mock | live (default: mock)
+  --json                Output machine-readable JSON (for CI pipelines)
+  --demo                Seed demo traces in serve-mcp mode
 `);
 }
 
@@ -140,6 +175,55 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (flags.command === 'serve-mcp') {
+    const store = new TraceStore(flags.demo ? undefined : flags.dataFile);
+    if (flags.demo) {
+      for (const span of buildDemoSpans()) {
+        store.addSpan(span);
+      }
+    }
+    const mcpServer = new TraceFlightMcpServer(store);
+    await mcpServer.start();
+    return;
+  }
+
+  if (flags.command === 'eval') {
+    const suitePath = flags.args[0];
+    if (!suitePath) {
+      console.error('Error: eval suite JSON path is required. Usage: traceflight eval <suite.json>');
+      process.exit(1);
+    }
+    const suite = JSON.parse(readFileSync(suitePath, 'utf8')) as EvalSuite;
+    const apiKey =
+      process.env.TRACEFLIGHT_EVAL_API_KEY ??
+      process.env.OPENAI_API_KEY ??
+      process.env.DEEPSEEK_API_KEY ??
+      process.env.ANTHROPIC_API_KEY;
+    const report = await runEvalSuite(suite, {
+      mode: flags.mode,
+      apiKey: flags.mode === 'live' ? apiKey : undefined,
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `\nTraceFlight Eval Gate: ${report.suiteName} (${report.mode}) — ${report.passed ? 'PASS' : 'FAIL'} (${report.passedCases}/${report.totalCases})\n`,
+      );
+      for (const r of report.results) {
+        console.log(
+          `  ${r.passed ? '[PASS]' : '[FAIL]'} ${r.id} (${r.model}) | ${r.latencyMs}ms | $${r.costUsd.toFixed(5)}`,
+        );
+        for (const a of r.assertions) {
+          console.log(`      ${a.passed ? 'ok' : 'FAIL'}  ${a.rule} (${a.detail})`);
+        }
+      }
+      console.log(
+        `\nSummary: ${report.passedCases} passed, ${report.failedCases} failed | Total Cost: $${report.totalCostUsd.toFixed(5)}\n`,
+      );
+    }
+    process.exit(report.passed ? 0 : 1);
+  }
+
   if (flags.command === 'mcp') {
     const cmdTokens = flags.passthroughArgs.length > 0 ? flags.passthroughArgs : flags.args;
     const targetCmd = cmdTokens[0];
@@ -182,10 +266,16 @@ async function main(): Promise<void> {
       console.error(`Error: trace "${traceId}" not found in ${flags.dataFile}`);
       process.exit(1);
     }
-    const out =
-      flags.format === 'test'
-        ? exportTraceToRegressionTest(trace)
-        : exportTraceToMarkdown(trace);
+    let out: string;
+    if (flags.format === 'test') {
+      out = exportTraceToRegressionTest(trace);
+    } else if (flags.format === 'otlp') {
+      out = JSON.stringify(exportTraceToOtlpJson(trace), null, 2);
+    } else if (flags.format === 'eval') {
+      out = JSON.stringify(exportTraceToEvalSuite(trace), null, 2);
+    } else {
+      out = exportTraceToMarkdown(trace);
+    }
     process.stdout.write(out);
     return;
   }

@@ -18,13 +18,14 @@
 
 ## Why TraceFlight?
 
-| Pain Point in AI Agent Development | How TraceFlight Solves It |
+| Pain Point in AI Agent Development | How TraceFlight v1.0 Solves It |
 | :--- | :--- |
-| Cloud observability platforms require accounts, keys, and send private prompts off-machine | **100% local-first** (`127.0.0.1`), append-only JSONL WAL, zero cloud lock-in |
-| Proxy middleware buffers streams and ruins TTFT | **Zero-buffering SSE tee proxy** forwards every TCP chunk immediately while reconstructing text, `tool_calls`, usage, and exact TTFT |
-| Agent gets stuck in an infinite tool loop or explodes context tokens | **Built-in Anomaly Engine** detects repeated identical tool calls (key-order normalized), context bloat, latency spikes, and cost runaways |
-| Fixing step 7 forces re-running steps 1–6 and mutating external APIs | **Time-Travel Replay** lets you edit prompts, swap models, or mock tool outputs right at step $N$ and inspect a side-by-side line & cost diff |
-| Sharing bug traces leaks `sk-*` keys and customer emails | **Automatic Secret & PII Redactor** strips API keys, Bearer tokens, JWTs, and emails before exporting Markdown postmortems or runnable `node:test` regression guards |
+| Cloud observability platforms require Docker/ClickHouse or send private prompts off-machine | **100% local-first** (`127.0.0.1`), zero runtime deps, cross-process WAL tailing + atomic compaction |
+| Proxy middleware buffers streams and ruins TTFT | **Zero-buffering SSE tee proxy** (`+0.96 ms` p50 TTFT overhead) with explicit backpressure & client-abort upstream cancellation |
+| Agent gets stuck in an infinite tool loop or explodes context tokens | **Anomaly Engine + Context X-Ray** pinpoints repeated JSON-normalized tool loops and the exact Top Offender eating your prompt budget |
+| Fixing step 7 forces re-running steps 1–6 and mutating external APIs | **Time-Travel Replay + Parallel 4-Model A/B Arena** lets you edit prompts, swap models, or mock tool outputs right at step $N$ with live diffs |
+| Coding Agents (Claude Code / Cursor) can't inspect why your Agent just failed | **Self-Debugging MCP Server (`traceflight serve-mcp`)** exposes `get_anomalies`, `analyze_context_bloat`, and `replay_step` directly to your Coding Agent |
+| Debugging never turns into CI protection or enterprise OTel traces | **Executable CI Eval Gate (`traceflight eval`)** + **OpenTelemetry GenAI (`gen_ai.*`) OTLP JSON export** |
 
 ---
 
@@ -111,14 +112,52 @@ Reproducible local benchmark (`npm run bench` on Node v24.9.0, 150 concurrent SS
 
 ---
 
+## Self-Debugging MCP Server (Claude Code / Cursor / Windsurf)
+
+Let your Coding Agent inspect TraceFlight anomalies, run Context X-Ray, and verify fixes with Time-Travel Replay autonomously. Add [`examples/claude-code-mcp.json`](examples/claude-code-mcp.json) to your MCP config:
+
+```json
+{
+  "mcpServers": {
+    "traceflight": {
+      "command": "node",
+      "args": ["./dist/src/cli.js", "serve-mcp", "--data", "./.traceflight/traces.jsonl"]
+    }
+  }
+}
+```
+
+Then ask your Coding Agent: *"Check TraceFlight for recent anomalies, run Context X-Ray on the bloated step, and verify a loop-guard prompt fix with replay_step."*
+
+---
+
+## Executable CI Eval Gate & OTel (`gen_ai.*`) Export
+
+Export any captured bug trace as a runnable Eval Suite or OpenTelemetry OTLP JSON:
+
+```bash
+# Run the built-in CI Eval Gate (exits 0 on pass, 1 on regression)
+npm run eval:sample
+
+# Export any captured trace to CI Eval Suite or OpenTelemetry OTLP/JSON
+node dist/src/cli.js export <traceId> --format eval > eval-suite.json
+node dist/src/cli.js export <traceId> --format otlp > otlp-trace.json
+```
+
+Drop-in framework examples live in [`examples/`](examples/) (`openai-agent.mjs`, `langgraph-python.py`, `claude-code-mcp.json`, `sample-eval-suite.json`).
+
+---
+
 ## CLI Commands
 
 ```bash
 traceflight start [--proxy-port 4318] [--ui-port 4319] [--data ./.traceflight/traces.jsonl]
 traceflight demo  [--proxy-port 4318] [--ui-port 4319]
+traceflight serve-mcp [--demo] [--data ./.traceflight/traces.jsonl]
 traceflight mcp   [--trace-id <id>] [--data <path>] -- <mcp-server-cmd> [args...]
+traceflight eval  <suite.json> [--mode mock|live] [--json]
 traceflight stats [--data ./.traceflight/traces.jsonl]
-traceflight export <traceId> [--format markdown|test]
+traceflight export <traceId> [--format markdown|test|eval|otlp]
 ```
 
 ---

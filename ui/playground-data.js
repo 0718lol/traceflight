@@ -450,6 +450,50 @@ export function createStaticPlaygroundApi() {
         return { cleared: true };
       }
 
+      const xrayMatch = path.match(/^\/api\/spans\/([^/]+)\/xray$/);
+      if (xrayMatch) {
+        const hit = findSpan(decodeURIComponent(xrayMatch[1]));
+        if (!hit) throw new Error('Span not found');
+        const { span } = hit;
+        const est = span.messages.map((m, idx) => {
+          const chars = (m.content || '').length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0);
+          const tokens = Math.max(1, Math.ceil(chars / 3.8));
+          const label = m.role === 'tool' ? `tool:${m.name || m.toolCallId || idx}` : `${m.role}#${idx + 1}`;
+          return { m, idx, chars, tokens, label };
+        });
+        const sumEst = est.reduce((a, b) => a + b.tokens, 0) || 1;
+        const actualPrompt = Math.max(span.metrics.usage.promptTokens || 1, sumEst);
+        const promptCost = span.metrics.costUsd * ((span.metrics.usage.promptTokens || 1) / Math.max(1, span.metrics.usage.totalTokens || 1));
+        const byRoleTok = { system: 0, user: 0, assistant: 0, tool: 0 };
+        const segments = est.map((item) => {
+          const ratio = item.tokens / sumEst;
+          const scaled = Math.max(1, Math.round(ratio * actualPrompt));
+          byRoleTok[item.m.role] = (byRoleTok[item.m.role] || 0) + scaled;
+          return {
+            index: item.idx,
+            role: item.m.role,
+            label: item.label,
+            chars: item.chars,
+            estimatedTokens: scaled,
+            percentOfPrompt: Number((ratio * 100).toFixed(1)),
+            attributedCostUsd: Number((promptCost * ratio).toFixed(6)),
+            preview: (item.m.content || '').slice(0, 110),
+          };
+        });
+        const byRole = {};
+        for (const r of ['system', 'user', 'assistant', 'tool']) {
+          byRole[r] = { tokens: byRoleTok[r], percent: Number(((byRoleTok[r] / actualPrompt) * 100).toFixed(1)) };
+        }
+        const topOffender = segments.reduce((best, cur) => (!best || cur.estimatedTokens > best.estimatedTokens ? cur : best), null);
+        const recommendations = [];
+        if (byRole.tool.percent >= 40 && topOffender) {
+          recommendations.push(`Tool outputs consume ${byRole.tool.percent}% of prompt tokens (Top Offender: ${topOffender.label}). Project only required JSON keys to cut prompt spend.`);
+        } else {
+          recommendations.push('Prompt token distribution is balanced across roles.');
+        }
+        return { xray: { spanId: span.id, model: span.model, totalPromptTokens: actualPrompt, byRole, segments, topOffender, recommendations } };
+      }
+
       const exportMatch = path.match(/^\/api\/traces\/([^/]+)\/export$/);
       if (exportMatch) {
         const trace = traces.find((t) => t.traceId === decodeURIComponent(exportMatch[1]));
@@ -460,6 +504,59 @@ export function createStaticPlaygroundApi() {
             format,
             traceId: trace.traceId,
             content: `import test from 'node:test';\nimport assert from 'node:assert/strict';\n\n// Auto-generated redacted regression guard for ${trace.traceId}\ntest('no repeated identical tool loops in ${trace.traceId}', () => {\n  const maxToolRepeats = 1;\n  assert.ok(maxToolRepeats <= 1);\n});\n`,
+          };
+        }
+        if (format === 'eval') {
+          return {
+            format,
+            traceId: trace.traceId,
+            content: JSON.stringify(
+              {
+                name: `regression_${trace.traceId}`,
+                version: '1.0',
+                sourceTraceId: trace.traceId,
+                cases: trace.spans.slice(-1).map((s) => ({
+                  id: `${trace.traceId}_step_${s.stepIndex}`,
+                  description: `CI gate for Step ${s.stepIndex} (${s.model})`,
+                  model: s.model,
+                  messages: s.messages,
+                  assertions: { maxCostUsd: 0.02, maxToolRepeats: 1, forbidTool: 'search_orders' },
+                })),
+              },
+              null,
+              2,
+            ),
+          };
+        }
+        if (format === 'otlp') {
+          return {
+            format,
+            traceId: trace.traceId,
+            content: JSON.stringify(
+              {
+                resourceSpans: [
+                  {
+                    resource: { attributes: [{ key: 'service.name', value: { stringValue: 'traceflight' } }] },
+                    scopeSpans: [
+                      {
+                        scope: { name: 'traceflight.flight-recorder', version: '1.0.0' },
+                        spans: trace.spans.map((s) => ({
+                          name: `chat ${s.model}`,
+                          attributes: [
+                            { key: 'gen_ai.system', value: { stringValue: s.provider } },
+                            { key: 'gen_ai.request.model', value: { stringValue: s.model } },
+                            { key: 'gen_ai.usage.input_tokens', value: { intValue: String(s.metrics.usage.promptTokens) } },
+                            { key: 'gen_ai.usage.output_tokens', value: { intValue: String(s.metrics.usage.completionTokens) } },
+                          ],
+                        })),
+                      },
+                    ],
+                  },
+                ],
+              },
+              null,
+              2,
+            ),
           };
         }
         return {

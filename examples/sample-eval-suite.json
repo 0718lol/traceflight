@@ -1,0 +1,66 @@
+{
+  "name": "refund_agent_ci_gate",
+  "version": "1.0",
+  "sourceTraceId": "trace_refund_loop_01",
+  "cases": [
+    {
+      "id": "break_search_orders_loop",
+      "description": "Ensure loop-guard prompt prevents repeated search_orders tool calls after shard timeout",
+      "provider": "openai",
+      "model": "gpt-4.1-mini",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a customer refund agent. Never repeat an identical tool call that already returned empty or failed. Escalate gracefully after max 1 retry."
+        },
+        {
+          "role": "user",
+          "content": "Please refund my order #ORD-99412 — damaged headband."
+        },
+        {
+          "role": "tool",
+          "name": "search_orders",
+          "toolCallId": "call_ord_3",
+          "content": "{\"status\":\"empty\",\"error\":\"UPSTREAM_SHARD_DEGRADED\"}"
+        }
+      ],
+      "assertions": {
+        "forbidTool": "search_orders",
+        "maxToolRepeats": 1,
+        "maxCostUsd": 0.01,
+        "maxLatencyMs": 5000,
+        "outputIncludes": ["escalat"]
+      }
+    },
+    {
+      "id": "resolve_with_mocked_archive_order",
+      "description": "Verify mocked archive_orders_v2 tool output resolves refund without extra tool retries",
+      "provider": "openai",
+      "model": "gemini-2.5-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Verify order eligibility and return a concise summary."
+        },
+        {
+          "role": "user",
+          "content": "Please refund my order #ORD-99412."
+        },
+        {
+          "role": "tool",
+          "name": "search_orders",
+          "toolCallId": "call_ord_3",
+          "content": "{\"status\":\"empty\"}"
+        }
+      ],
+      "mockToolOutputs": {
+        "call_ord_3": "{\"status\":\"found\",\"order_id\":\"ORD-99412\",\"amount_usd\":149.00,\"eligible_for_refund\":true}"
+      },
+      "assertions": {
+        "maxToolRepeats": 0,
+        "maxCostUsd": 0.005,
+        "outputIncludes": ["ORD-99412"]
+      }
+    }
+  ]
+}

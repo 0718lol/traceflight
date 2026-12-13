@@ -1,6 +1,6 @@
 {
   "name": "traceflight",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "description": "Local-first AI Agent Flight Recorder, Streaming LLM Proxy & Time-Travel Debugger",
   "type": "module",
   "license": "MIT",
@@ -28,6 +28,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
+    "eval:sample": "npm run build && node dist/src/cli.js eval examples/sample-eval-suite.json",
     "bench": "npm run build && node dist/scripts/benchmark.js",
     "start": "npm run build && node dist/src/cli.js start",
     "demo": "npm run build && node dist/src/cli.js demo",

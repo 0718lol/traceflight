@@ -511,16 +511,80 @@ function renderInspectTab() {
   }
   root.appendChild(el('div', { className: 'card' }, outputCardChildren));
 
-  // Input Messages
-  const msgNodes = span.messages.map((m) =>
-    el('div', { className: 'msg-block' }, [
+  // Context X-Ray: Prompt Token Breakdown & Top Offender
+  const xrayCard = el('div', { className: 'card' }, [
+    el('h3', { className: 'card-title', textContent: 'Context X-Ray (Prompt Token Attribution)' }),
+    el('div', { className: 'muted', textContent: 'Analyzing prompt token distribution...' }),
+  ]);
+  root.appendChild(xrayCard);
+  void (async () => {
+    try {
+      const { xray } = await fetchJson(`/api/spans/${encodeURIComponent(span.id)}/xray`);
+      if (getSelectedSpan()?.id !== span.id) return;
+      clearNode(xrayCard);
+      const barSegs = ['system', 'user', 'assistant', 'tool']
+        .filter((r) => xray.byRole[r]?.percent > 0)
+        .map((r) => {
+          const seg = el('div', {
+            className: `xray-seg ${r}`,
+            title: `${r}: ${xray.byRole[r].tokens.toLocaleString()} tok (${xray.byRole[r].percent}%)`,
+          });
+          seg.style.width = `${xray.byRole[r].percent}%`;
+          return seg;
+        });
+
+      const legendItems = ['system', 'user', 'assistant', 'tool']
+        .filter((r) => xray.byRole[r]?.tokens > 0)
+        .map((r) =>
+          el('span', {
+            className: 'mono',
+            textContent: `${r}: ${xray.byRole[r].percent}% (${xray.byRole[r].tokens.toLocaleString()})`,
+          }),
+        );
+
+      xrayCard.appendChild(
+        el('h3', { className: 'card-title', textContent: 'Context X-Ray (Prompt Token Attribution)' }),
+      );
+      xrayCard.appendChild(el('div', { className: 'xray-bar' }, barSegs));
+      xrayCard.appendChild(el('div', { className: 'xray-legend' }, legendItems));
+      if (xray.topOffender) {
+        xrayCard.appendChild(
+          el('div', { className: 'delta-strip mono', style: 'margin-bottom:4px' }, [
+            el('span', {
+              className: 'badge badge-warning',
+              textContent: `Top Offender: ${xray.topOffender.label} (${xray.topOffender.percentOfPrompt}% · ${fmtUsd(xray.topOffender.attributedCostUsd)})`,
+            }),
+          ]),
+        );
+      }
+      for (const rec of xray.recommendations) {
+        xrayCard.appendChild(el('div', { className: 'xray-rec', textContent: rec }));
+      }
+    } catch {
+      // Ignore if span switched
+    }
+  })();
+
+  // Input Messages (with lazy collapse protection for large >1500 char payloads)
+  const msgNodes = span.messages.map((m) => {
+    const body = m.content || '(empty)';
+    const isLarge = body.length > 1500;
+    return el('div', { className: 'msg-block' }, [
       el('div', {
         className: `msg-role ${m.role}`,
         textContent: m.name ? `${m.role} (${m.name})` : m.role,
       }),
-      el('pre', { className: 'pre-box', textContent: m.content || '(empty)' }),
-    ]),
-  );
+      isLarge
+        ? el('details', {}, [
+            el('summary', {
+              className: 'muted mono',
+              textContent: `${body.slice(0, 140)}... (${body.length.toLocaleString()} chars — click to expand)`,
+            }),
+            el('pre', { className: 'pre-box', textContent: body }),
+          ])
+        : el('pre', { className: 'pre-box', textContent: body }),
+    ]);
+  });
   root.appendChild(
     el('div', { className: 'card' }, [
       el('h3', { className: 'card-title', textContent: `Input Context (${span.messages.length} messages)` }),
@@ -817,9 +881,27 @@ function renderExportPanel() {
         el('button', {
           type: 'button',
           className: `btn ${state.exportFormat === 'test' ? 'btn-primary' : ''}`,
-          textContent: 'Regression Test (node:test)',
+          textContent: 'Regression Test',
           onClick: () => {
             state.exportFormat = 'test';
+            void loadExport();
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: `btn ${state.exportFormat === 'eval' ? 'btn-primary' : ''}`,
+          textContent: 'CI Eval Suite',
+          onClick: () => {
+            state.exportFormat = 'eval';
+            void loadExport();
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: `btn ${state.exportFormat === 'otlp' ? 'btn-primary' : ''}`,
+          textContent: 'OTel OTLP JSON',
+          onClick: () => {
+            state.exportFormat = 'otlp';
             void loadExport();
           },
         }),

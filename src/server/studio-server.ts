@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
+import { analyzeContextXray } from '../core/context-xray.js';
+import { exportTraceToEvalSuite } from '../core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from '../core/exporter.js';
+import { exportTraceToOtlpJson } from '../core/otel-exporter.js';
 import {
   executeParallelModelCompare,
   executeStreamingTimeTravelReplay,
@@ -246,6 +249,18 @@ export class StudioServer {
       return;
     }
 
+    const xrayMatch = pathname.match(/^\/api\/spans\/([^/]+)\/xray$/);
+    if (method === 'GET' && xrayMatch) {
+      const spanId = decodeURIComponent(xrayMatch[1]!);
+      const span = this.store.getSpan(spanId);
+      if (!span) {
+        this.sendJson(res, 404, { error: `Span not found: ${spanId}` });
+        return;
+      }
+      this.sendJson(res, 200, { xray: analyzeContextXray(span) });
+      return;
+    }
+
     const exportMatch = pathname.match(/^\/api\/traces\/([^/]+)\/export$/);
     if (method === 'GET' && exportMatch) {
       const traceId = decodeURIComponent(exportMatch[1]!);
@@ -255,10 +270,16 @@ export class StudioServer {
         return;
       }
       const format = parsedUrl.searchParams.get('format') ?? 'markdown';
-      const content =
-        format === 'test'
-          ? exportTraceToRegressionTest(trace)
-          : exportTraceToMarkdown(trace);
+      let content: string;
+      if (format === 'test') {
+        content = exportTraceToRegressionTest(trace);
+      } else if (format === 'otlp') {
+        content = JSON.stringify(exportTraceToOtlpJson(trace), null, 2);
+      } else if (format === 'eval') {
+        content = JSON.stringify(exportTraceToEvalSuite(trace), null, 2);
+      } else {
+        content = exportTraceToMarkdown(trace);
+      }
       this.sendJson(res, 200, { format, traceId, content });
       return;
     }
