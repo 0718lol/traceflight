@@ -1,6 +1,15 @@
 # TraceFlight
 
+[![CI](https://github.com/0718lol/traceflight/actions/workflows/ci.yml/badge.svg)](https://github.com/0718lol/traceflight/actions/workflows/ci.yml)
+[![Live Playground](https://img.shields.io/badge/Live_Playground-Try_in_Browser-2563eb?style=flat)](https://0718lol.github.io/traceflight/)
+[![Release](https://img.shields.io/github/v/release/0718lol/traceflight)](https://github.com/0718lol/traceflight/releases)
+[![Zero Runtime Deps](https://img.shields.io/badge/runtime_deps-0-15803d)](package.json)
+
 **Local-first AI Agent & MCP Flight Recorder, Zero-Buffering Streaming Proxy, and Time-Travel Debugger.**
+
+> **[Try the Live Interactive Playground in your browser (no install / no API key) →](https://0718lol.github.io/traceflight/)**
+
+![TraceFlight Studio Preview](docs/assets/preview.svg)
 
 > Stop burning tokens re-running 12-step AI Agents from scratch just to debug step 7.  
 > Intercept **OpenAI, Anthropic, Gemini, and MCP (HTTP & stdio)** calls locally with **zero runtime dependencies** and **< 1 ms p50 TTFT overhead**, auto-detect infinite tool loops & context bloat, replay any step with edited prompts or mocked tool outputs, and export redacted regression tests.

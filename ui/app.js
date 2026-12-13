@@ -1,3 +1,5 @@
+import { createStaticPlaygroundApi } from './playground-data.js';
+
 const state = {
   traces: [],
   selectedTraceId: null,
@@ -8,6 +10,7 @@ const state = {
   exportFormat: 'markdown',
   exportContent: '',
   searchQuery: '',
+  playgroundApi: null,
 };
 
 /** Safe DOM builder — never uses innerHTML on untrusted content */
@@ -59,7 +62,14 @@ function fmtSigned(num, suffix = '') {
 }
 
 async function fetchJson(url, options = {}) {
+  if (state.playgroundApi) {
+    return state.playgroundApi.request(url, options);
+  }
   const res = await fetch(url, options);
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Non-JSON response (HTTP ${res.status})`);
+  }
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
@@ -130,8 +140,11 @@ async function loadHealth() {
   try {
     const h = await fetchJson('/api/health');
     document.getElementById('proxy-url').textContent = `http://127.0.0.1:${h.proxyPort}/v1`;
+    return true;
   } catch {
-    // ignore
+    state.playgroundApi = createStaticPlaygroundApi();
+    document.getElementById('proxy-url').textContent = 'Interactive Browser Playground (npx traceflight demo)';
+    return false;
   }
 }
 
@@ -766,6 +779,10 @@ function initToolbar() {
 
 initTabs();
 initToolbar();
-connectEvents();
-void loadHealth();
-void loadTraces();
+void (async () => {
+  const hasBackend = await loadHealth();
+  if (hasBackend) {
+    connectEvents();
+  }
+  await loadTraces();
+})();

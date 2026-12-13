@@ -191,8 +191,9 @@ export class StudioServer {
       return;
     }
 
-    if (method === 'GET' && pathname === '/app.js') {
-      const js = readFileSync(join(this.uiDir, 'app.js'), 'utf8');
+    if (method === 'GET' && (pathname === '/app.js' || pathname === '/playground-data.js')) {
+      const fileName = pathname === '/app.js' ? 'app.js' : 'playground-data.js';
+      const js = readFileSync(join(this.uiDir, fileName), 'utf8');
       this.applySecurityHeaders(res);
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(js);

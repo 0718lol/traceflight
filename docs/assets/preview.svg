@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-label="TraceFlight Studio Preview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0f17" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="620" rx="16" fill="url(#bg)" stroke="#253147" stroke-width="2" />
+
+  <!-- Top Bar -->
+  <rect x="0" y="0" width="1200" height="54" rx="16" fill="#111827" />
+  <line x1="0" y1="54" x2="1200" y2="54" stroke="#253147" stroke-width="1" />
+  <circle cx="28" cy="27" r="6" fill="#4ade80" />
+  <text x="46" y="33" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="17" font-weight="700">TraceFlight</text>
+  <rect x="148" y="15" width="112" height="24" rx="6" fill="#182132" stroke="#253147" />
+  <text x="160" y="31" fill="#8c9bb5" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="600">Flight Recorder</text>
+  <rect x="360" y="13" width="350" height="28" rx="14" fill="#182132" stroke="#253147" />
+  <text x="380" y="31" fill="#60a5fa" font-family="ui-monospace,monospace" font-size="12">PROXY  http://127.0.0.1:4318/v1  ·  +0.96ms p50</text>
+  <rect x="975" y="13" width="200" height="28" rx="6" fill="url(#accent)" />
+  <text x="1005" y="31" fill="#ffffff" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Zero Runtime Deps · v0.2</text>
+
+  <!-- Left Pane: Traces -->
+  <line x1="270" y1="54" x2="270" y2="620" stroke="#253147" stroke-width="1" />
+  <text x="20" y="84" fill="#8c9bb5" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">RECORDED TRACES (4)</text>
+
+  <rect x="16" y="98" width="238" height="104" rx="8" fill="#182132" stroke="#60a5fa" stroke-width="1.5" />
+  <text x="28" y="120" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" font-weight="700">Refund Agent #ORD-99412</text>
+  <rect x="28" y="130" width="66" height="18" rx="4" fill="none" stroke="#f87171" />
+  <text x="36" y="143" fill="#f87171" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="700">tool loop</text>
+  <rect x="100" y="130" width="84" height="18" rx="4" fill="none" stroke="#f87171" />
+  <text x="108" y="143" fill="#f87171" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="700">context bloat</text>
+  <text x="28" y="182" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">4 steps · 22,647 tok · $0.0583</text>
+
+  <rect x="16" y="214" width="238" height="86" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="28" y="236" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" font-weight="600">MCP Postgres Tools</text>
+  <rect x="28" y="246" width="82" height="18" rx="4" fill="none" stroke="#c084fc" />
+  <text x="36" y="259" fill="#c084fc" font-family="ui-monospace,monospace" font-size="10" font-weight="700">MCP:http+stdio</text>
+  <text x="28" y="286" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">3 steps · 643ms · 1 error</text>
+
+  <rect x="16" y="312" width="238" height="86" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="28" y="334" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" font-weight="600">Fix TokenBucket Race</text>
+  <rect x="28" y="344" width="90" height="18" rx="4" fill="none" stroke="#fbbf24" />
+  <text x="36" y="357" fill="#fbbf24" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10" font-weight="700">claude-sonnet-4</text>
+  <text x="28" y="384" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">3 steps · 8,675 tok · $0.0272</text>
+
+  <!-- Center Pane: Waterfall + Anomalies -->
+  <line x1="720" y1="54" x2="720" y2="620" stroke="#253147" stroke-width="1" />
+  <text x="290" y="84" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="13" font-weight="700">Execution Waterfall &amp; Anomaly Alerts</text>
+
+  <!-- Anomaly Box -->
+  <rect x="290" y="98" width="410" height="58" rx="8" fill="#211219" stroke="#f87171" />
+  <text x="304" y="119" fill="#f87171" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">[CRITICAL] Repeated tool call loop: search_orders (4x)</text>
+  <text x="304" y="139" fill="#d1d5db" font-family="ui-monospace,monospace" font-size="10.5">Prompt grew 11.4x (1,180 -&gt; 13,480 tok) · TTFT spiked to 3.78s</text>
+
+  <!-- Waterfall Steps -->
+  <rect x="290" y="172" width="410" height="66" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="304" y="194" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Step 1 · gpt-4o · search_orders(ORD-99412)</text>
+  <text x="580" y="194" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">1.12s · 1,228 tok</text>
+  <rect x="304" y="212" width="380" height="8" rx="4" fill="#182132" />
+  <rect x="304" y="212" width="16" height="8" rx="4" fill="#fbbf24" />
+  <rect x="320" y="212" width="32" height="8" rx="4" fill="#60a5fa" />
+
+  <rect x="290" y="250" width="410" height="66" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="304" y="272" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Step 2 · gpt-4o · search_orders(ORD-99412)</text>
+  <text x="580" y="272" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">1.89s · 2,694 tok</text>
+  <rect x="304" y="290" width="380" height="8" rx="4" fill="#182132" />
+  <rect x="304" y="290" width="24" height="8" rx="4" fill="#fbbf24" />
+  <rect x="328" y="290" width="54" height="8" rx="4" fill="#60a5fa" />
+
+  <rect x="290" y="328" width="410" height="66" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="304" y="350" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Step 3 · gpt-4o · search_orders(ORD-99412)</text>
+  <text x="580" y="350" fill="#8c9bb5" font-family="ui-monospace,monospace" font-size="11">3.42s · 5,179 tok</text>
+  <rect x="304" y="368" width="380" height="8" rx="4" fill="#182132" />
+  <rect x="304" y="368" width="38" height="8" rx="4" fill="#fbbf24" />
+  <rect x="342" y="368" width="96" height="8" rx="4" fill="#60a5fa" />
+
+  <rect x="290" y="406" width="410" height="72" rx="8" fill="#182132" stroke="#60a5fa" stroke-width="1.5" />
+  <text x="304" y="428" fill="#e6edf7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Step 4 · gpt-4o · search_orders (LOOP #4)</text>
+  <text x="562" y="428" fill="#f87171" font-family="ui-monospace,monospace" font-size="11">13.15s · 13,546 tok</text>
+  <rect x="304" y="446" width="380" height="8" rx="4" fill="#0b0f17" />
+  <rect x="304" y="446" width="110" height="8" rx="4" fill="#fbbf24" />
+  <rect x="414" y="446" width="270" height="8" rx="4" fill="#60a5fa" />
+
+  <rect x="290" y="492" width="410" height="72" rx="8" fill="#1b1429" stroke="#c084fc" stroke-width="1.5" />
+  <text x="304" y="514" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700">Step 4 (Replay) · gpt-4.1-mini · Loop Broken</text>
+  <text x="566" y="514" fill="#4ade80" font-family="ui-monospace,monospace" font-size="11">0.62s · -92% cost</text>
+  <rect x="304" y="532" width="380" height="8" rx="4" fill="#0b0f17" />
+  <rect x="304" y="532" width="12" height="8" rx="4" fill="#fbbf24" />
+  <rect x="316" y="532" width="24" height="8" rx="4" fill="#c084fc" />
+
+  <!-- Right Pane: Time-Travel Replay & Diff -->
+  <text x="742" y="84" fill="#60a5fa" font-family="ui-sans-serif,system-ui,sans-serif" font-size="13" font-weight="700">Time-Travel Replay &amp; Side-by-Side Diff</text>
+  <line x1="742" y1="92" x2="995" y2="92" stroke="#60a5fa" stroke-width="2" />
+
+  <rect x="742" y="106" width="436" height="146" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="756" y="128" fill="#8c9bb5" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700">MUTATIONS APPLIED AT STEP 4</text>
+  <text x="756" y="152" fill="#e6edf7" font-family="ui-monospace,monospace" font-size="11.5">• Model:  gpt-4o  -&gt;  gpt-4.1-mini</text>
+  <text x="756" y="176" fill="#e6edf7" font-family="ui-monospace,monospace" font-size="11.5">• System: + Never repeat identical failed tool call</text>
+  <text x="756" y="200" fill="#e6edf7" font-family="ui-monospace,monospace" font-size="11.5">• Mocked: search_orders -&gt; {"status":"found"}</text>
+  <rect x="756" y="216" width="180" height="24" rx="5" fill="#2563eb" />
+  <text x="774" y="232" fill="#ffffff" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11.5" font-weight="700">Replay Step &amp; Compute Diff</text>
+
+  <rect x="742" y="268" width="436" height="296" rx="8" fill="#0f1522" stroke="#253147" />
+  <text x="756" y="290" fill="#8c9bb5" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700">TELEMETRY DELTA &amp; OUTPUT DIFF</text>
+
+  <rect x="756" y="302" width="118" height="22" rx="4" fill="none" stroke="#4ade80" />
+  <text x="765" y="317" fill="#4ade80" font-family="ui-monospace,monospace" font-size="10.5">Cost: -$0.0342</text>
+  <rect x="884" y="302" width="132" height="22" rx="4" fill="none" stroke="#4ade80" />
+  <text x="893" y="317" fill="#4ade80" font-family="ui-monospace,monospace" font-size="10.5">Latency: -12.5s</text>
+  <rect x="1026" y="302" width="136" height="22" rx="4" fill="none" stroke="#c084fc" />
+  <text x="1034" y="317" fill="#c084fc" font-family="ui-monospace,monospace" font-size="10.5">Tools: Changed</text>
+
+  <rect x="756" y="340" width="408" height="32" rx="4" fill="#2a141c" />
+  <text x="766" y="360" fill="#f87171" font-family="ui-monospace,monospace" font-size="11.5">- Retrying search_orders for ORD-99412 again...</text>
+  <rect x="756" y="376" width="408" height="32" rx="4" fill="#2a141c" />
+  <text x="766" y="396" fill="#f87171" font-family="ui-monospace,monospace" font-size="11.5">- [tool_call] search_orders({"order_id":"ORD-99412"})</text>
+
+  <rect x="756" y="420" width="408" height="32" rx="4" fill="#10291e" />
+  <text x="766" y="440" fill="#4ade80" font-family="ui-monospace,monospace" font-size="11.5">+ Verified mocked tool result (search_orders).</text>
+  <rect x="756" y="456" width="408" height="32" rx="4" fill="#10291e" />
+  <text x="766" y="476" fill="#4ade80" font-family="ui-monospace,monospace" font-size="11.5">+ Loop broken cleanly — refund $149.00 approved.</text>
+  <rect x="756" y="492" width="408" height="32" rx="4" fill="#10291e" />
+  <text x="766" y="512" fill="#4ade80" font-family="ui-monospace,monospace" font-size="11.5">+ Exported redacted node:test regression guard.</text>
+</svg>
