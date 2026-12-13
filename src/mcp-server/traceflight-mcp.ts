@@ -156,8 +156,8 @@ export class TraceFlightMcpServer {
     }
 
     try {
-      // Refresh WAL bytes before answering so external proxy writes are immediately visible
-      this.store.tailNewWalBytes(false);
+      // Sync any new SQLite WAL rows written by sibling proxy/run processes
+      this.store.pollExternalInserts();
 
       if (req.method === 'initialize') {
         this.send({
@@ -166,7 +166,7 @@ export class TraceFlightMcpServer {
           result: {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'traceflight', version: '1.0.0' },
+            serverInfo: { name: 'traceflight', version: '2.0.0' },
           },
         });
         return;
@@ -295,10 +295,10 @@ export class TraceFlightMcpServer {
 
       const result = await executeTimeTravelReplay(span, {
         sourceSpanId: span.id,
-        mode: args.mode === 'live' ? 'live' : 'mock',
         model: typeof args.model === 'string' ? args.model : undefined,
         messages,
         mockToolOutputs,
+        upstreamUrl: typeof args.upstreamUrl === 'string' ? args.upstreamUrl : undefined,
       });
       this.store.addSpan(result.replayedSpan);
       return ok({

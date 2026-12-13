@@ -15,11 +15,12 @@ import {
   parseMcpRequest,
   parseMcpResponse,
 } from '../core/mcp-parser.js';
+import { DEFAULT_GUARDRAIL_POLICY, evaluateGuardrails } from '../core/circuit-breaker.js';
 import { calculateCostUsd } from '../core/pricing.js';
 import { redactHeaders, sanitizeForStorage } from '../core/redactor.js';
 import { StreamResponseAccumulator } from '../core/sse-parser.js';
 import type { TraceStore } from '../storage/trace-store.js';
-import type { CanonicalMessage, ProviderKind, Span } from '../types/trace.js';
+import type { CanonicalMessage, GuardrailPolicy, ProviderKind, Span } from '../types/trace.js';
 
 export interface ProxyServerOptions {
   host?: string;
@@ -30,6 +31,7 @@ export interface ProxyServerOptions {
   geminiUpstream?: string;
   mcpUpstream?: string;
   maxBodyBytes?: number;
+  guardrails?: Partial<GuardrailPolicy>;
 }
 
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB safety cap
@@ -141,11 +143,25 @@ function readRequestBody(req: http.IncomingMessage, maxBytes: number): Promise<B
 export class TraceProxyServer {
   private readonly store: TraceStore;
   private readonly options: ProxyServerOptions;
+  private guardrails: GuardrailPolicy;
   private server?: http.Server;
 
   constructor(store: TraceStore, options: ProxyServerOptions = {}) {
     this.store = store;
     this.options = options;
+    this.guardrails = {
+      ...DEFAULT_GUARDRAIL_POLICY,
+      ...(options.guardrails ?? {}),
+    };
+  }
+
+  getGuardrails(): GuardrailPolicy {
+    return { ...this.guardrails };
+  }
+
+  setGuardrails(patch: Partial<GuardrailPolicy>): GuardrailPolicy {
+    this.guardrails = { ...this.guardrails, ...patch };
+    return this.getGuardrails();
   }
 
   async start(): Promise<{ host: string; port: number }> {
@@ -219,6 +235,67 @@ export class TraceProxyServer {
           : isMcp
             ? 'trace_mcp_http_default'
             : deriveAutoTraceId(parsedReq.provider, parsedReq.messages);
+
+    // Active Runaway Circuit Breaker: evaluate BEFORE forwarding LLM request upstream
+    if (!isMcp && this.guardrails.enabled) {
+      const currentCost = this.store.getTraceCostUsd(traceId);
+      const historicalTools = this.store.getTraceToolCalls(traceId);
+      const decision = evaluateGuardrails(
+        this.guardrails,
+        currentCost,
+        parsedReq.messages,
+        historicalTools,
+      );
+      if (decision.blocked) {
+        const endedAt = Date.now();
+        const usage = ensureUsage(undefined, parsedReq.messages, '', []);
+        this.store.addSpan({
+          id: `span_${randomUUID().slice(0, 10)}`,
+          traceId,
+          stepIndex: this.store.nextStepIndex(traceId),
+          provider: parsedReq.provider,
+          model: parsedReq.model,
+          requestedModel: parsedReq.model,
+          endpoint: req.url ?? '/',
+          method: req.method ?? 'POST',
+          statusCode: 429,
+          status: 'blocked',
+          stream: parsedReq.stream,
+          startedAt,
+          endedAt,
+          messages: parsedReq.messages,
+          outputText: '',
+          toolCalls: [],
+          errorMessage: decision.reason,
+          metrics: {
+            latencyMs: Math.max(1, endedAt - startedAt),
+            ttftMs: null,
+            tokensPerSec: null,
+            costUsd: 0,
+            usage,
+          },
+          requestHeaders: redactHeaders(req.headers),
+          rawRequest: sanitizeForStorage(parsedReqJson),
+          rawResponse: { blocked: true, rule: decision.rule, reason: decision.reason },
+        });
+
+        res.writeHead(429, {
+          'content-type': 'application/json; charset=utf-8',
+          'x-traceflight-trace-id': traceId,
+          'x-traceflight-blocked': decision.rule ?? 'guardrail',
+        });
+        res.end(
+          JSON.stringify({
+            error: {
+              type: 'traceflight_circuit_breaker',
+              code: decision.rule ?? 'guardrail_triggered',
+              message: decision.reason,
+            },
+          }),
+        );
+        return;
+      }
+    }
 
     // Strip RFC 9110/9112 hop-by-hop & internal headers before forwarding upstream
     // (prevents Transfer-Encoding + Content-Length conflicts rejected by strict HTTP parsers)

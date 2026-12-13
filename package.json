@@ -1,11 +1,11 @@
 {
   "name": "traceflight",
-  "version": "1.0.0",
-  "description": "Local-first AI Agent Flight Recorder, Streaming LLM Proxy & Time-Travel Debugger",
+  "version": "2.0.0",
+  "description": "Local-first AI Agent & MCP Flight Recorder, Active Runaway Circuit Breaker, SQLite FTS5 Analytics & Real Time-Travel Debugger",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.5.0"
   },
   "bin": {
     "traceflight": "./dist/src/cli.js"
@@ -19,34 +19,47 @@
     }
   },
   "files": [
-    "dist",
-    "ui",
+    "dist/src",
+    "dist/web",
+    "examples",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/tests/*.test.js",
-    "eval:sample": "npm run build && node dist/src/cli.js eval examples/sample-eval-suite.json",
-    "bench": "npm run build && node dist/scripts/benchmark.js",
-    "start": "npm run build && node dist/src/cli.js start",
-    "demo": "npm run build && node dist/src/cli.js demo",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build": "npm run build:server && npm run build:web",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
+    "test": "npm run build:server && node --no-warnings --test dist/tests/*.test.js",
+    "bench": "npm run build:server && node --no-warnings dist/scripts/benchmark.js",
+    "start": "npm run build && node --no-warnings dist/src/cli.js start",
+    "dev:web": "vite --config web/vite.config.ts",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "clean": "rm -rf dist"
   },
   "keywords": [
     "ai-agent",
-    "llm-debugger",
-    "observability",
-    "time-travel-debugging",
-    "openai-proxy",
-    "anthropic-proxy",
-    "gemini-proxy",
+    "claude-code",
+    "codex",
+    "llm-proxy",
+    "circuit-breaker",
     "mcp",
+    "sqlite-fts5",
+    "opentelemetry",
+    "llm-observability",
     "developer-tools"
   ],
   "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
     "@types/node": "^22.10.0",
-    "typescript": "^5.7.2"
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "lucide-react": "^0.503.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.3.2"
   }
 }

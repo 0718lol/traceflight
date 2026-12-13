@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
+import { DEFAULT_GUARDRAIL_POLICY } from '../core/circuit-breaker.js';
 import { analyzeContextXray } from '../core/context-xray.js';
 import { exportTraceToEvalSuite } from '../core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from '../core/exporter.js';
@@ -13,33 +13,42 @@ import {
   executeTimeTravelReplay,
   type CompareModelsRequest,
 } from '../core/replay.js';
-import { buildDemoSpans } from '../demo/seed-traces.js';
+import { scanLocalCodingAgentSessions } from '../core/session-importer.js';
+import type { TraceProxyServer } from '../proxy/proxy-server.js';
 import type { TraceStore } from '../storage/trace-store.js';
-import type { ReplayRequest, Span } from '../types/trace.js';
+import type { GuardrailPolicy, ReplayRequest, Span } from '../types/trace.js';
 
 export interface StudioServerOptions {
   host?: string;
   port?: number;
   proxyPort?: number;
+  proxy?: TraceProxyServer;
   uiDir?: string;
 }
 
 const DEFAULT_MAX_API_BODY = 2 * 1024 * 1024; // 2 MiB
 
-function resolveDefaultUiDir(): string {
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+};
+
+function resolveDefaultWebDir(): string {
   const here = dirname(fileURLToPath(import.meta.url));
-  // Works both from dist/src/server and src/server
   const candidates = [
-    resolve(here, '../../../ui'),
-    resolve(here, '../../ui'),
-    resolve(process.cwd(), 'ui'),
+    resolve(here, '../../web'), // dist/src/server -> dist/web
+    resolve(here, '../../../dist/web'),
+    resolve(process.cwd(), 'dist/web'),
   ];
   for (const dir of candidates) {
-    try {
-      readFileSync(join(dir, 'index.html'), 'utf8');
+    if (existsSync(join(dir, 'index.html'))) {
       return dir;
-    } catch {
-      // try next candidate
     }
   }
   return candidates[0]!;
@@ -75,12 +84,13 @@ export class StudioServer {
   private readonly options: StudioServerOptions;
   private readonly uiDir: string;
   private readonly sseClients = new Set<http.ServerResponse>();
+  private fallbackGuardrails: GuardrailPolicy = { ...DEFAULT_GUARDRAIL_POLICY };
   private server?: http.Server;
 
   constructor(store: TraceStore, options: StudioServerOptions = {}) {
     this.store = store;
     this.options = options;
-    this.uiDir = options.uiDir ?? resolveDefaultUiDir();
+    this.uiDir = options.uiDir ?? resolveDefaultWebDir();
 
     this.store.on('span', (span: Span) => {
       this.broadcastEvent('span', { traceId: span.traceId, spanId: span.id });
@@ -122,22 +132,18 @@ export class StudioServer {
     });
   }
 
-  private applySecurityHeaders(res: http.ServerResponse, cspNonce?: string): void {
+  private applySecurityHeaders(res: http.ServerResponse): void {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
-
-    const scriptSrc = cspNonce
-      ? `script-src 'nonce-${cspNonce}' 'strict-dynamic'`
-      : `script-src 'self'`;
     res.setHeader(
       'Content-Security-Policy',
       [
         "default-src 'self'",
-        scriptSrc,
-        "style-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
         "connect-src 'self'",
         "object-src 'none'",
@@ -164,12 +170,29 @@ export class StudioServer {
     }
   }
 
+  private serveStaticFile(res: http.ServerResponse, relPath: string): boolean {
+    const safeRel = relPath.replace(/^\/+/, '');
+    const fullPath = resolve(this.uiDir, safeRel);
+    // Strict path traversal guard
+    if (!fullPath.startsWith(resolve(this.uiDir))) {
+      return false;
+    }
+    if (!existsSync(fullPath)) return false;
+    const ext = extname(fullPath).toLowerCase();
+    const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
+    const content = readFileSync(fullPath);
+    this.applySecurityHeaders(res);
+    res.writeHead(200, { 'content-type': mime });
+    res.end(content);
+    return true;
+  }
+
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const method = req.method ?? 'GET';
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = parsedUrl.pathname;
 
-    // Fetch Metadata isolation for mutating local API routes
+    // Fetch Metadata CSRF isolation on mutating local API calls
     const secFetchSite = req.headers['sec-fetch-site'];
     if (
       method === 'POST' &&
@@ -180,37 +203,7 @@ export class StudioServer {
       return;
     }
 
-    // 1. Static Studio UI
-    if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-      const nonce = randomBytes(16).toString('base64');
-      const html = readFileSync(join(this.uiDir, 'index.html'), 'utf8').replaceAll(
-        '{{CSP_NONCE}}',
-        nonce,
-      );
-      this.applySecurityHeaders(res, nonce);
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(html);
-      return;
-    }
-
-    if (method === 'GET' && pathname === '/styles.css') {
-      const css = readFileSync(join(this.uiDir, 'styles.css'), 'utf8');
-      this.applySecurityHeaders(res);
-      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
-      res.end(css);
-      return;
-    }
-
-    if (method === 'GET' && (pathname === '/app.js' || pathname === '/playground-data.js')) {
-      const fileName = pathname === '/app.js' ? 'app.js' : 'playground-data.js';
-      const js = readFileSync(join(this.uiDir, fileName), 'utf8');
-      this.applySecurityHeaders(res);
-      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      res.end(js);
-      return;
-    }
-
-    // 2. Live SSE updates
+    // 1. Live SSE push
     if (method === 'GET' && pathname === '/api/events') {
       this.applySecurityHeaders(res);
       res.writeHead(200, {
@@ -226,22 +219,78 @@ export class StudioServer {
       return;
     }
 
-    // 3. REST API
+    // 2. REST API
     if (method === 'GET' && pathname === '/api/health') {
       this.sendJson(res, 200, {
         status: 'ok',
+        version: '2.0.0',
+        engine: 'sqlite-wal-fts5',
         proxyPort: this.options.proxyPort ?? 4318,
         ...this.store.size(),
       });
       return;
     }
 
+    if (method === 'GET' && pathname === '/api/analytics') {
+      this.sendJson(res, 200, { analytics: this.store.getAnalytics() });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/search') {
+      const q = parsedUrl.searchParams.get('q') ?? '';
+      const limit = Number(parsedUrl.searchParams.get('limit') ?? 30);
+      this.sendJson(res, 200, { hits: this.store.searchFts(q, limit) });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/guardrails') {
+      const policy = this.options.proxy
+        ? this.options.proxy.getGuardrails()
+        : this.fallbackGuardrails;
+      this.sendJson(res, 200, { policy });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/guardrails') {
+      try {
+        const patch = await readJsonBody<Partial<GuardrailPolicy>>(req);
+        const policy = this.options.proxy
+          ? this.options.proxy.setGuardrails(patch)
+          : (this.fallbackGuardrails = { ...this.fallbackGuardrails, ...patch });
+        this.sendJson(res, 200, { policy });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/import-sessions') {
+      const scan = scanLocalCodingAgentSessions();
+      let imported = 0;
+      for (const span of scan.spans) {
+        if (!this.store.getSpan(span.id)) {
+          this.store.addSpan(span);
+          imported++;
+        }
+      }
+      this.sendJson(res, 200, {
+        scannedFiles: scan.scannedFiles,
+        importedSpans: imported,
+        sources: scan.sources,
+      });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/traces') {
       const q = parsedUrl.searchParams.get('q') ?? undefined;
+      const provider = parsedUrl.searchParams.get('provider') ?? undefined;
+      const status = parsedUrl.searchParams.get('status') ?? undefined;
       const limitParam = parsedUrl.searchParams.get('limit');
       const offsetParam = parsedUrl.searchParams.get('offset');
       const page = this.store.listTracesPaginated({
         query: q,
+        provider,
+        status,
         limit: limitParam ? Number(limitParam) : 50,
         offset: offsetParam ? Number(offsetParam) : 0,
       });
@@ -394,19 +443,20 @@ export class StudioServer {
       return;
     }
 
-    if (method === 'POST' && pathname === '/api/demo/seed') {
-      const demoSpans = buildDemoSpans();
-      for (const span of demoSpans) {
-        this.store.addSpan(span);
-      }
-      this.sendJson(res, 200, { seeded: demoSpans.length, ...this.store.size() });
-      return;
-    }
-
     if (method === 'POST' && pathname === '/api/traces/clear') {
       this.store.clear();
       this.sendJson(res, 200, { cleared: true });
       return;
+    }
+
+    // 3. Static React + Tailwind Studio UI bundle (`dist/web`)
+    if (method === 'GET' && !pathname.startsWith('/api/')) {
+      if (pathname !== '/' && this.serveStaticFile(res, pathname)) {
+        return;
+      }
+      if (this.serveStaticFile(res, 'index.html')) {
+        return;
+      }
     }
 
     this.sendJson(res, 404, { error: `Route not found: ${method} ${pathname}` });

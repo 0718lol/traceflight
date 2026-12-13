@@ -1,15 +1,19 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { exportTraceToEvalSuite, runEvalSuite, type EvalSuite } from './core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from './core/exporter.js';
 import { exportTraceToOtlpJson } from './core/otel-exporter.js';
-import { buildDemoSpans } from './demo/seed-traces.js';
+import { scanLocalCodingAgentSessions } from './core/session-importer.js';
 import { TraceFlightMcpServer } from './mcp-server/traceflight-mcp.js';
 import { McpStdioInterceptor } from './proxy/mcp-stdio.js';
 import { TraceProxyServer } from './proxy/proxy-server.js';
 import { StudioServer } from './server/studio-server.js';
 import { TraceStore } from './storage/trace-store.js';
+import type { GuardrailPolicy, Span } from './types/trace.js';
 
 interface CliFlags {
   command: string;
@@ -18,12 +22,16 @@ interface CliFlags {
   proxyPort: number;
   uiPort: number;
   host: string;
-  dataFile: string;
+  dbPath: string;
   traceId?: string;
   format: 'markdown' | 'test' | 'otlp' | 'eval';
-  mode: 'mock' | 'live';
   json: boolean;
-  demo: boolean;
+  maxCost?: number;
+  maxLoops?: number;
+}
+
+function defaultDbPath(): string {
+  return process.env.TRACEFLIGHT_DB ?? join(homedir(), '.traceflight', 'traceflight.db');
 }
 
 function parseArgs(argv: string[]): CliFlags {
@@ -37,12 +45,12 @@ function parseArgs(argv: string[]): CliFlags {
   let proxyPort = Number(process.env.TRACEFLIGHT_PROXY_PORT ?? 4318);
   let uiPort = Number(process.env.TRACEFLIGHT_UI_PORT ?? 4319);
   let host = process.env.TRACEFLIGHT_HOST ?? '127.0.0.1';
-  let dataFile = process.env.TRACEFLIGHT_DATA ?? join(process.cwd(), '.traceflight', 'traces.jsonl');
+  let dbPath = defaultDbPath();
   let traceId: string | undefined;
   let format: CliFlags['format'] = 'markdown';
-  let mode: 'mock' | 'live' = 'mock';
   let json = false;
-  let demo = false;
+  let maxCost: number | undefined;
+  let maxLoops: number | undefined;
 
   for (let i = 0; i < flagTokens.length; i++) {
     const token = flagTokens[i]!;
@@ -52,20 +60,19 @@ function parseArgs(argv: string[]): CliFlags {
       uiPort = Number(flagTokens[++i]);
     } else if (token === '--host' && flagTokens[i + 1]) {
       host = flagTokens[++i]!;
-    } else if (token === '--data' && flagTokens[i + 1]) {
-      dataFile = flagTokens[++i]!;
+    } else if ((token === '--db' || token === '--data') && flagTokens[i + 1]) {
+      dbPath = flagTokens[++i]!;
     } else if (token === '--trace-id' && flagTokens[i + 1]) {
       traceId = flagTokens[++i]!;
     } else if (token === '--format' && flagTokens[i + 1]) {
       const f = flagTokens[++i];
       if (f === 'test' || f === 'markdown' || f === 'otlp' || f === 'eval') format = f;
-    } else if (token === '--mode' && flagTokens[i + 1]) {
-      const m = flagTokens[++i];
-      if (m === 'mock' || m === 'live') mode = m;
+    } else if (token === '--max-cost' && flagTokens[i + 1]) {
+      maxCost = Number(flagTokens[++i]);
+    } else if (token === '--max-loops' && flagTokens[i + 1]) {
+      maxLoops = Number(flagTokens[++i]);
     } else if (token === '--json') {
       json = true;
-    } else if (token === '--demo') {
-      demo = true;
     } else {
       args.push(token);
     }
@@ -78,83 +85,175 @@ function parseArgs(argv: string[]): CliFlags {
     proxyPort,
     uiPort,
     host,
-    dataFile,
+    dbPath,
     traceId,
     format,
-    mode,
     json,
-    demo,
+    maxCost,
+    maxLoops,
+  };
+}
+
+function buildGuardrails(flags: CliFlags): Partial<GuardrailPolicy> {
+  const hasLimit = flags.maxCost !== undefined || flags.maxLoops !== undefined;
+  return {
+    enabled: hasLimit,
+    maxTraceCostUsd: flags.maxCost ?? 1.0,
+    maxIdenticalToolLoops: flags.maxLoops ?? 3,
   };
 }
 
 function printHelp(): void {
   console.log(`
-TraceFlight v1.0 — Local-first AI Agent & MCP Flight Recorder, Context X-Ray & CI Eval Gate
+TraceFlight v2.0 — Local-first AI Agent & MCP Flight Recorder (SQLite WAL + FTS5)
 
 Usage:
-  traceflight start [options]                 Start streaming LLM + MCP HTTP proxy & Studio UI
-  traceflight demo  [options]                 Start with pre-seeded Agent + MCP failure traces
-  traceflight serve-mcp [--demo] [--data]     Run TraceFlight as an MCP server for Claude Code / Cursor
-  traceflight mcp [opts] -- <cmd> [args...]   Wrap any stdio MCP server & record JSON-RPC calls
-  traceflight eval <suite.json> [options]     Run executable CI regression eval gate (exit 0/1)
-  traceflight export <traceId> [opts]         Export markdown | test | otlp | eval
-  traceflight stats [options]                 Print summary of recorded local traces
+  traceflight start [options]                     Start streaming proxy + React Studio UI
+  traceflight run [opts] -- <cmd> [args...]       Wrap Claude Code / Codex / any Agent with zero config
+  traceflight watch [options]                     Live terminal ticker of cost, TTFT & circuit-breaker kills
+  traceflight import-sessions [options]           Import local Claude Code / Codex JSONL logs into SQLite
+  traceflight serve-mcp [options]                 Run TraceFlight as an MCP server for Claude Code / Cursor
+  traceflight mcp [opts] -- <cmd> [args...]       Wrap any stdio MCP server & record JSON-RPC calls
+  traceflight eval <suite.json> [options]         Run live CI regression eval gate (exit 0/1)
+  traceflight export <traceId> [opts]             Export markdown | test | otlp | eval
+  traceflight stats [options]                     Print SQLite analytics summary
 
 Options:
   --proxy-port <port>   Proxy listening port (default: 4318)
   --ui-port <port>      Studio Web UI port (default: 4319)
   --host <addr>         Bind address (default: 127.0.0.1)
-  --data <path>         JSONL WAL file path (default: ./.traceflight/traces.jsonl)
-  --trace-id <id>       Trace ID to group MCP stdio spans
-  --format <type>       Export format: markdown | test | otlp | eval (default: markdown)
-  --mode <mode>         Eval execution mode: mock | live (default: mock)
-  --json                Output machine-readable JSON (for CI pipelines)
-  --demo                Seed demo traces in serve-mcp mode
+  --db <path>           SQLite database path (default: ~/.traceflight/traceflight.db)
+  --max-cost <usd>      Enable Circuit Breaker per-trace budget cap (e.g. 0.50)
+  --max-loops <n>       Enable Circuit Breaker identical tool-loop kill threshold (e.g. 3)
+  --trace-id <id>       Trace ID override
+  --format <type>       Export format: markdown | test | otlp | eval
+  --json                Output machine-readable JSON
+
+Examples:
+  traceflight run --max-cost 0.50 --max-loops 3 -- claude
+  traceflight run -- python my_agent.py
+  traceflight start
 `);
 }
 
-async function runServer(flags: CliFlags, seedDemo: boolean): Promise<void> {
-  const store = new TraceStore(seedDemo ? undefined : flags.dataFile);
-  if (seedDemo) {
-    for (const span of buildDemoSpans()) {
-      store.addSpan(span);
-    }
-  } else {
-    // Live cross-process WAL tailing: external `traceflight mcp` processes stream straight into Studio UI
-    store.startWatching();
-  }
+async function runServer(flags: CliFlags): Promise<void> {
+  const store = new TraceStore(flags.dbPath);
+  store.startWatching();
 
-  const proxy = new TraceProxyServer(store, { host: flags.host, port: flags.proxyPort });
+  const proxy = new TraceProxyServer(store, {
+    host: flags.host,
+    port: flags.proxyPort,
+    guardrails: buildGuardrails(flags),
+  });
   const studio = new StudioServer(store, {
     host: flags.host,
     port: flags.uiPort,
     proxyPort: flags.proxyPort,
+    proxy,
   });
 
   const boundProxy = await proxy.start();
   const boundStudio = await studio.start();
+  const g = proxy.getGuardrails();
 
   console.log(`
-  TraceFlight Flight Recorder is live${seedDemo ? ' (DEMO MODE — 4 realistic traces pre-loaded)' : ''}
+  TraceFlight v2.0 (SQLite WAL + FTS5)
 
-  Studio UI   ->  http://${boundStudio.host}:${boundStudio.port}
-  LLM Proxy   ->  http://${boundProxy.host}:${boundProxy.port}
+  Studio UI        ->  http://${boundStudio.host}:${boundStudio.port}
+  LLM / MCP Proxy  ->  http://${boundProxy.host}:${boundProxy.port}
+  Database         ->  ${flags.dbPath}
+  Circuit Breaker  ->  ${g.enabled ? `ACTIVE (max $${g.maxTraceCostUsd}/trace, max ${g.maxIdenticalToolLoops} identical loops)` : 'OFF (toggle in Studio UI or pass --max-cost)'}
 
-  Point your Agent SDKs & MCP clients at TraceFlight:
-    OPENAI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/v1
-    DEEPSEEK_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/deepseek/v1
-    ANTHROPIC_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/anthropic
-    GEMINI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/gemini
-    MCP_HTTP_URL=http://${boundProxy.host}:${boundProxy.port}/mcp
+  Wrap any Coding Agent in one command:
+    traceflight run -- claude
+    traceflight run -- codex
+    traceflight run --max-cost 0.50 -- python my_agent.py
 `);
 
   const shutdown = async () => {
-    store.stopWatching();
+    store.close();
     await Promise.all([proxy.stop(), studio.stop()]);
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
+}
+
+async function runWrappedCommand(flags: CliFlags): Promise<void> {
+  const cmdTokens = flags.passthroughArgs.length > 0 ? flags.passthroughArgs : flags.args;
+  const targetCmd = cmdTokens[0];
+  if (!targetCmd) {
+    console.error('Error: command required. Example: traceflight run -- claude');
+    process.exit(1);
+  }
+
+  const store = new TraceStore(flags.dbPath);
+  const proxy = new TraceProxyServer(store, {
+    host: flags.host,
+    port: 0, // Ephemeral port avoids collisions with an already-running `traceflight start`
+    guardrails: buildGuardrails(flags),
+  });
+  const bound = await proxy.start();
+  const runTraceId = flags.traceId ?? `run_${targetCmd.replace(/[^a-zA-Z0-9]/g, '')}_${randomUUID().slice(0, 8)}`;
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENAI_BASE_URL: `http://${bound.host}:${bound.port}/v1`,
+    ANTHROPIC_BASE_URL: `http://${bound.host}:${bound.port}/anthropic`,
+    GEMINI_BASE_URL: `http://${bound.host}:${bound.port}/gemini`,
+    DEEPSEEK_BASE_URL: `http://${bound.host}:${bound.port}/deepseek/v1`,
+    TRACEFLIGHT_TRACE_ID: runTraceId,
+  };
+
+  console.error(
+    `[traceflight] Capturing "${cmdTokens.join(' ')}" via http://${bound.host}:${bound.port} (trace: ${runTraceId})`,
+  );
+
+  const child = spawn(targetCmd, cmdTokens.slice(1), {
+    stdio: 'inherit',
+    env,
+  });
+
+  const exitCode = await new Promise<number>((resolve) => {
+    child.on('close', (code) => resolve(code ?? 0));
+    child.on('error', (err) => {
+      console.error(`[traceflight] Failed to launch "${targetCmd}": ${err.message}`);
+      resolve(1);
+    });
+  });
+
+  const summary = store.getTrace(runTraceId);
+  if (summary) {
+    console.error(
+      `\n[traceflight] Run Summary (${runTraceId}): ${summary.spanCount} calls | ${summary.totalTokens.toLocaleString()} tok | $${summary.totalCostUsd.toFixed(5)} | ${(summary.totalLatencyMs / 1000).toFixed(2)}s | ${summary.anomalies.length} anomaly(s)`,
+    );
+  }
+
+  await proxy.stop();
+  store.close();
+  process.exit(exitCode);
+}
+
+async function runWatchTicker(flags: CliFlags): Promise<void> {
+  const store = new TraceStore(flags.dbPath);
+  store.startWatching(400);
+
+  console.log(`TraceFlight Live Ticker (${flags.dbPath}) — press Ctrl+C to exit\n`);
+  const formatSpanLine = (s: Span) => {
+    const time = new Date(s.startedAt).toTimeString().slice(0, 8);
+    const ttft = s.metrics.ttftMs !== null ? `ttft:${s.metrics.ttftMs}ms` : 'ttft:—';
+    const tag = s.status.toUpperCase().padEnd(8);
+    return `[${time}] ${tag} ${s.provider.padEnd(9)} ${s.model.padEnd(22)} ${String(s.metrics.latencyMs).padStart(5)}ms ${ttft.padEnd(11)} ${String(s.metrics.usage.totalTokens).padStart(6)} tok  $${s.metrics.costUsd.toFixed(5)}  ${s.traceId}`;
+  };
+
+  store.on('span', (span) => {
+    console.log(formatSpanLine(span));
+  });
+
+  process.on('SIGINT', () => {
+    store.close();
+    process.exit(0);
+  });
 }
 
 async function main(): Promise<void> {
@@ -166,24 +265,42 @@ async function main(): Promise<void> {
   }
 
   if (flags.command === 'start') {
-    await runServer(flags, false);
+    await runServer(flags);
     return;
   }
 
-  if (flags.command === 'demo') {
-    await runServer(flags, true);
+  if (flags.command === 'run') {
+    await runWrappedCommand(flags);
+    return;
+  }
+
+  if (flags.command === 'watch') {
+    await runWatchTicker(flags);
+    return;
+  }
+
+  if (flags.command === 'import-sessions') {
+    const store = new TraceStore(flags.dbPath);
+    const scan = scanLocalCodingAgentSessions();
+    let imported = 0;
+    for (const span of scan.spans) {
+      if (!store.getSpan(span.id)) {
+        store.addSpan(span);
+        imported++;
+      }
+    }
+    console.log(
+      `Scanned ${scan.scannedFiles} local session file(s). Imported ${imported} new span(s) into ${flags.dbPath}.`,
+    );
+    store.close();
     return;
   }
 
   if (flags.command === 'serve-mcp') {
-    const store = new TraceStore(flags.demo ? undefined : flags.dataFile);
-    if (flags.demo) {
-      for (const span of buildDemoSpans()) {
-        store.addSpan(span);
-      }
-    }
+    const store = new TraceStore(flags.dbPath);
     const mcpServer = new TraceFlightMcpServer(store);
     await mcpServer.start();
+    store.close();
     return;
   }
 
@@ -199,15 +316,12 @@ async function main(): Promise<void> {
       process.env.OPENAI_API_KEY ??
       process.env.DEEPSEEK_API_KEY ??
       process.env.ANTHROPIC_API_KEY;
-    const report = await runEvalSuite(suite, {
-      mode: flags.mode,
-      apiKey: flags.mode === 'live' ? apiKey : undefined,
-    });
+    const report = await runEvalSuite(suite, { apiKey });
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
       console.log(
-        `\nTraceFlight Eval Gate: ${report.suiteName} (${report.mode}) — ${report.passed ? 'PASS' : 'FAIL'} (${report.passedCases}/${report.totalCases})\n`,
+        `\nTraceFlight Eval Gate: ${report.suiteName} — ${report.passed ? 'PASS' : 'FAIL'} (${report.passedCases}/${report.totalCases})\n`,
       );
       for (const r of report.results) {
         console.log(
@@ -231,26 +345,40 @@ async function main(): Promise<void> {
       console.error('Error: MCP server command required. Usage: traceflight mcp -- npx <mcp-server>');
       process.exit(1);
     }
-    const store = new TraceStore(flags.dataFile);
+    const store = new TraceStore(flags.dbPath);
     const interceptor = new McpStdioInterceptor(store, {
       command: targetCmd,
       args: cmdTokens.slice(1),
       traceId: flags.traceId,
     });
     const exitCode = await interceptor.run();
+    store.close();
     process.exit(exitCode);
   }
 
   if (flags.command === 'stats') {
-    const store = new TraceStore(flags.dataFile);
-    const traces = store.listTraces();
-    console.log(`Recorded ${traces.length} trace(s) in ${flags.dataFile}:`);
-    for (const t of traces) {
-      const badge = t.anomalies.length > 0 ? ` [${t.anomalies.length} anomalies]` : ' [healthy]';
+    const store = new TraceStore(flags.dbPath);
+    const analytics = store.getAnalytics();
+    if (flags.json) {
+      console.log(JSON.stringify(analytics, null, 2));
+    } else {
+      console.log(`TraceFlight SQLite Analytics (${flags.dbPath})`);
       console.log(
-        `  - ${t.traceId} | ${t.spanCount} steps | ${t.totalTokens} tok | $${t.totalCostUsd.toFixed(5)}${badge} | ${t.title}`,
+        `  Traces: ${analytics.totalTraces} | Spans: ${analytics.totalSpans} | Total Cost: $${analytics.totalCostUsd.toFixed(5)} | Tokens: ${analytics.totalTokens.toLocaleString()} (Cached: ${analytics.totalCachedTokens.toLocaleString()})`,
       );
+      console.log(
+        `  Avg TTFT: ${analytics.avgTtftMs ?? 'N/A'}ms | Avg Latency: ${analytics.avgLatencyMs}ms | Errors: ${analytics.errorCount} | Blocked: ${analytics.blockedCount} | Aborted: ${analytics.abortedCount}`,
+      );
+      if (analytics.byModel.length > 0) {
+        console.log('\n  By Model:');
+        for (const m of analytics.byModel) {
+          console.log(
+            `    - ${m.model.padEnd(26)} ${String(m.requests).padStart(4)} req | $${m.totalCostUsd.toFixed(5)} | avg ${m.avgLatencyMs}ms`,
+          );
+        }
+      }
     }
+    store.close();
     return;
   }
 
@@ -260,10 +388,11 @@ async function main(): Promise<void> {
       console.error('Error: traceId is required. Usage: traceflight export <traceId>');
       process.exit(1);
     }
-    const store = new TraceStore(flags.dataFile);
+    const store = new TraceStore(flags.dbPath);
     const trace = store.getTrace(traceId);
     if (!trace) {
-      console.error(`Error: trace "${traceId}" not found in ${flags.dataFile}`);
+      console.error(`Error: trace "${traceId}" not found in ${flags.dbPath}`);
+      store.close();
       process.exit(1);
     }
     let out: string;
@@ -277,6 +406,7 @@ async function main(): Promise<void> {
       out = exportTraceToMarkdown(trace);
     }
     process.stdout.write(out);
+    store.close();
     return;
   }
 

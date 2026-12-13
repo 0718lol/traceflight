@@ -333,7 +333,7 @@ test('Live Time-Travel Replay preserves original tools and tool_choice schemas',
 
   const result = await executeTimeTravelReplay(
     sourceSpan,
-    { sourceSpanId: 'span_src', mode: 'live', apiKey: 'sk-test-fake' },
+    { sourceSpanId: 'span_src', apiKey: 'sk-test-fake' },
     { fetchImpl: fakeFetch },
   );
 

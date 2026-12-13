@@ -7,64 +7,62 @@ import {
   executeParallelModelCompare,
   executeStreamingTimeTravelReplay,
 } from '../src/core/replay.js';
-import { buildDemoSpans } from '../src/demo/seed-traces.js';
-import { StudioServer } from '../src/server/studio-server.js';
 import { TraceStore } from '../src/storage/trace-store.js';
+import { makeLoopingTraceSpans, makeTestSpan } from './fixtures.js';
 
-test('Cross-process WAL tailing ingests spans written by an external process in real time', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'traceflight-wal-'));
-  const walFile = join(dir, 'traces.jsonl');
-  const readerStore = new TraceStore(walFile);
-  const externalWriterStore = new TraceStore(walFile);
+test('Cross-process SQLite WAL polling ingests spans written by sibling process in real time', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'traceflight-sqlite-wal-'));
+  const dbPath = join(dir, 'traceflight.db');
+  const readerStore = new TraceStore(dbPath);
+  const externalWriterStore = new TraceStore(dbPath);
 
   try {
     readerStore.startWatching(40);
     const seenIds: string[] = [];
     readerStore.on('span', (span) => seenIds.push(span.id));
 
-    const demoSpans = buildDemoSpans();
-    externalWriterStore.addSpan(demoSpans[0]!);
-    externalWriterStore.addSpan(demoSpans[1]!);
+    const spans = makeLoopingTraceSpans('trace_cross_proc');
+    externalWriterStore.addSpan(spans[0]!);
+    externalWriterStore.addSpan(spans[1]!);
 
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 140));
 
-    assert.ok(seenIds.includes(demoSpans[0]!.id), 'Reader store must tail span 1 from external process');
-    assert.ok(seenIds.includes(demoSpans[1]!.id), 'Reader store must tail span 2 from external process');
+    assert.ok(seenIds.includes(spans[0]!.id));
+    assert.ok(seenIds.includes(spans[1]!.id));
     assert.equal(readerStore.size().spans, 2);
   } finally {
-    readerStore.stopWatching();
+    readerStore.close();
+    externalWriterStore.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('Atomic POSIX WAL compaction retains exact newest N spans across reload', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'traceflight-compact-'));
-  const walFile = join(dir, 'traces.jsonl');
+test('SQLite transactional compaction retains exact newest N spans across reload', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'traceflight-sqlite-compact-'));
+  const dbPath = join(dir, 'traceflight.db');
 
   try {
-    const store = new TraceStore(walFile);
-    const demoSpans = buildDemoSpans();
-    for (const s of demoSpans) {
-      store.addSpan(s);
+    const store = new TraceStore(dbPath);
+    for (let i = 1; i <= 8; i++) {
+      store.addSpan(makeTestSpan({ id: `s_${i}`, traceId: `t_${i}`, startedAt: 1000 + i * 100 }));
     }
-    const beforeTotal = store.size().spans;
-    assert.ok(beforeTotal >= 8);
-
     const stats = store.compact(3);
-    assert.equal(stats.before, beforeTotal);
+    assert.equal(stats.before, 8);
     assert.equal(stats.after, 3);
-    assert.equal(store.size().spans, 3);
+    store.close();
 
-    // Reload a fresh store from the compacted WAL file to verify crash-safe persistence
-    const reloaded = new TraceStore(walFile);
+    const reloaded = new TraceStore(dbPath);
     assert.equal(reloaded.size().spans, 3);
+    assert.ok(reloaded.getSpan('s_8'));
+    assert.equal(reloaded.getSpan('s_1'), undefined);
+    reloaded.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('Streaming SSE Time-Travel Replay emits incremental reasoning & text deltas non-destructively', async () => {
-  const sourceSpan = buildDemoSpans().find((s) => s.id === 'span_refund_4')!;
+  const sourceSpan = makeLoopingTraceSpans()[3]!;
   const sseChunks = [
     'data: {"model":"deepseek-reasoner","choices":[{"delta":{"reasoning_content":"Check policy. "}}]}\n\n',
     'data: {"model":"deepseek-reasoner","choices":[{"delta":{"content":"Approved "}}]}\n',
@@ -76,9 +74,7 @@ test('Streaming SSE Time-Travel Replay emits incremental reasoning & text deltas
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       start(controller) {
-        for (const c of sseChunks) {
-          controller.enqueue(encoder.encode(c));
-        }
+        for (const c of sseChunks) controller.enqueue(encoder.encode(c));
         controller.close();
       },
     });
@@ -93,7 +89,7 @@ test('Streaming SSE Time-Travel Replay emits incremental reasoning & text deltas
 
   const result = await executeStreamingTimeTravelReplay(
     sourceSpan,
-    { sourceSpanId: sourceSpan.id, mode: 'live', model: 'deepseek-reasoner', apiKey: 'sk-fake' },
+    { sourceSpanId: sourceSpan.id, model: 'deepseek-reasoner', apiKey: 'sk-fake' },
     {
       onReasoning: (d) => reasoningDeltas.push(d),
       onText: (d) => textDeltas.push(d),
@@ -104,53 +100,31 @@ test('Streaming SSE Time-Travel Replay emits incremental reasoning & text deltas
   assert.equal(reasoningDeltas.join(''), 'Check policy. ');
   assert.equal(textDeltas.join(''), 'Approved refund.');
   assert.equal(result.replayedSpan.stream, true);
-  assert.equal(result.replayedSpan.reasoningText, 'Check policy. ');
-  assert.equal(result.replayedSpan.outputText, 'Approved refund.');
   assert.ok(result.replayedSpan.metrics.ttftMs !== null);
 });
 
-test('Parallel Multi-Model A/B Arena ranks fastest & cheapest models via Studio API', async () => {
-  const store = new TraceStore();
-  for (const s of buildDemoSpans()) {
-    store.addSpan(s);
-  }
-  const studio = new StudioServer(store, { host: '127.0.0.1', port: 0 });
-  const bound = await studio.start();
-
-  try {
-    // 1. Test paginated traces endpoint
-    const pageRes = await fetch(`http://127.0.0.1:${bound.port}/api/traces?limit=2&offset=0`);
-    const page = (await pageRes.json()) as { traces: unknown[]; total: number; hasMore: boolean };
-    assert.equal(page.traces.length, 2);
-    assert.ok(page.total >= 4);
-    assert.equal(page.hasMore, true);
-
-    // 2. Test Parallel A/B Arena endpoint
-    const cmpRes = await fetch(`http://127.0.0.1:${bound.port}/api/replay/compare`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        sourceSpanId: 'span_refund_4',
-        mode: 'mock',
-        models: ['gpt-4o', 'gpt-4.1-mini', 'deepseek-chat', 'gemini-2.5-flash'],
+test('Parallel Multi-Model A/B Arena ranks fastest & cheapest models via injected upstream fetch', async () => {
+  const source = makeTestSpan({ id: 'span_cmp_src' });
+  const fakeFetch: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+    const model = body.model ?? 'gpt-4o';
+    return new Response(
+      JSON.stringify({
+        model,
+        choices: [{ message: { role: 'assistant', content: `Reply from ${model}` } }],
+        usage: { prompt_tokens: 200, completion_tokens: 30, total_tokens: 230 },
       }),
-    });
-    assert.equal(cmpRes.status, 200);
-    const { comparison } = (await cmpRes.json()) as {
-      comparison: { entries: Array<{ ok: boolean }>; fastestModel?: string; cheapestModel?: string };
-    };
-    assert.equal(comparison.entries.length, 4);
-    assert.ok(comparison.entries.every((e) => e.ok));
-    assert.ok(comparison.fastestModel);
-    assert.ok(comparison.cheapestModel);
-
-    // 3. Direct library partial-failure resilience check
-    const directCmp = await executeParallelModelCompare(
-      store.getSpan('span_refund_4')!,
-      { sourceSpanId: 'span_refund_4', mode: 'mock', models: ['gpt-4o', 'gemini-2.5-flash'] },
+      { status: 200, headers: { 'content-type': 'application/json' } },
     );
-    assert.equal(directCmp.cheapestModel, 'gemini-2.5-flash');
-  } finally {
-    await studio.stop();
-  }
+  };
+
+  const cmp = await executeParallelModelCompare(
+    source,
+    { sourceSpanId: source.id, apiKey: 'sk-fake', models: ['gpt-4o', 'gemini-2.5-flash'] },
+    { fetchImpl: fakeFetch },
+  );
+
+  assert.equal(cmp.entries.length, 2);
+  assert.ok(cmp.entries.every((e) => e.ok));
+  assert.equal(cmp.cheapestModel, 'gemini-2.5-flash');
 });

@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type {
   CanonicalMessage,
-  CanonicalToolCall,
   ReplayRequest,
   ReplayResult,
   Span,
 } from '../types/trace.js';
 import { ensureUsage, parseProviderResponse } from './adapters.js';
 import { buildReplayDiff } from './diff.js';
-import { calculateCostUsd, estimateTokens } from './pricing.js';
+import { calculateCostUsd } from './pricing.js';
 import { StreamResponseAccumulator } from './sse-parser.js';
 
 export interface ReplayOptions {
@@ -70,8 +69,9 @@ function buildMutationsList(
   finalMessages: CanonicalMessage[],
 ): string[] {
   const mutations: string[] = [];
-  if (req.model && req.model !== source.model) {
-    mutations.push(`model: ${source.model} -> ${req.model}`);
+  const origModel = source.requestedModel ?? source.model;
+  if (req.model && req.model !== origModel) {
+    mutations.push(`model: ${origModel} -> ${req.model}`);
   }
   if (req.temperature !== undefined && req.temperature !== source.temperature) {
     mutations.push(`temperature: ${source.temperature ?? 'default'} -> ${req.temperature}`);
@@ -82,11 +82,7 @@ function buildMutationsList(
   if (req.messages && JSON.stringify(req.messages) !== JSON.stringify(source.messages)) {
     const origSys = source.messages.find((m) => m.role === 'system')?.content ?? '';
     const nextSys = finalMessages.find((m) => m.role === 'system')?.content ?? '';
-    if (origSys !== nextSys) {
-      mutations.push('edited system prompt');
-    } else {
-      mutations.push('edited message history');
-    }
+    mutations.push(origSys !== nextSys ? 'edited system prompt' : 'edited message history');
   }
   if (mutations.length === 0) {
     mutations.push('exact step replay');
@@ -94,63 +90,39 @@ function buildMutationsList(
   return mutations;
 }
 
-/**
- * Deterministic offline Time-Travel simulator so users and interviewers can test
- * prompt fixes, model switches, and mocked tool outputs with zero API keys.
- */
-function simulateMockReplay(
-  source: Span,
+function resolveUpstreamEndpoint(
+  sourceSpan: Span,
   model: string,
-  messages: CanonicalMessage[],
-  mutations: string[],
-): { outputText: string; toolCalls: CanonicalToolCall[]; latencyMs: number; ttftMs: number } {
-  const sysPrompt = messages.find((m) => m.role === 'system')?.content.toLowerCase() ?? '';
-  const hasLoopGuard =
-    sysPrompt.includes('never repeat') ||
-    sysPrompt.includes('do not repeat') ||
-    sysPrompt.includes('max 1 retry') ||
-    sysPrompt.includes('stop retrying') ||
-    sysPrompt.includes('escalate') ||
-    sysPrompt.includes('不要重复') ||
-    sysPrompt.includes('停止重试');
+  req: ReplayRequest,
+  options: ReplayOptions,
+): { baseUrl: string; resolvedApiKey?: string } {
+  const lowerModel = model.toLowerCase();
+  const isDeepSeek = lowerModel.startsWith('deepseek');
+  const isAnthropic = sourceSpan.provider === 'anthropic' || lowerModel.startsWith('claude');
+  const isGemini = sourceSpan.provider === 'gemini' || lowerModel.startsWith('gemini');
 
-  const toolMessages = messages.filter((m) => m.role === 'tool');
-  const lastToolMsg = toolMessages[toolMessages.length - 1];
-  const toolMocked = mutations.some((m) => m.startsWith('mocked tool outputs'));
-  const switchedToFasterModel =
-    model.includes('mini') || model.includes('flash') || model.includes('haiku');
+  const baseUrl = (
+    req.upstreamUrl ??
+    (isAnthropic
+      ? (options.defaultAnthropicBaseUrl ?? process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com')
+      : isGemini
+        ? (options.defaultGeminiBaseUrl ?? process.env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com')
+        : isDeepSeek
+          ? (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com')
+          : (options.defaultOpenAiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com'))
+  ).replace(/\/$/, '');
 
-  let outputText = '';
-  let toolCalls: CanonicalToolCall[] = [];
+  const resolvedApiKey =
+    req.apiKey?.trim() ||
+    (isAnthropic
+      ? process.env.ANTHROPIC_API_KEY
+      : isGemini
+        ? process.env.GEMINI_API_KEY
+        : isDeepSeek
+          ? process.env.DEEPSEEK_API_KEY
+          : process.env.OPENAI_API_KEY);
 
-  if (toolMocked && lastToolMsg) {
-    outputText =
-      `Verified mocked tool result (${lastToolMsg.name ?? lastToolMsg.toolCallId ?? 'tool'}).\n` +
-      `Root cause resolved without further tool retries. Returning final answer directly to the user:\n` +
-      `Summary: ${lastToolMsg.content.slice(0, 220)}`;
-  } else if (hasLoopGuard && source.toolCalls.length > 0) {
-    const toolName = source.toolCalls[0]?.name ?? 'tool';
-    outputText =
-      `[Loop Guard Triggered] Previous call to \`${toolName}\` already returned an empty/error payload.\n` +
-      `Instead of repeating the identical tool invocation, escalating gracefully with a clear action plan for the user.`;
-  } else if (source.errorMessage) {
-    outputText =
-      `Recovered on replay (${model}): Validated input schema and produced a clean structured response without upstream error.`;
-  } else if (source.toolCalls.length > 0 && mutations.includes('edited system prompt')) {
-    outputText =
-      `Applied updated system instructions under ${model}.\n` +
-      `Skipped redundant tool call and synthesized the answer directly from existing conversation context.`;
-  } else {
-    outputText = source.outputText
-      ? `${source.outputText}\n\n[Replayed via ${model} — ${mutations.join('; ')}]`
-      : `Completed step replay on ${model} (${mutations.join('; ')}).`;
-    toolCalls = source.toolCalls;
-  }
-
-  const baseLatency = Math.max(180, Math.round(source.metrics.latencyMs * (switchedToFasterModel ? 0.42 : 0.65)));
-  const ttftMs = Math.max(85, Math.round(baseLatency * 0.28));
-
-  return { outputText, toolCalls, latencyMs: baseLatency, ttftMs };
+  return { baseUrl, resolvedApiKey };
 }
 
 function buildProviderPayload(
@@ -159,8 +131,17 @@ function buildProviderPayload(
   temperature: number | undefined,
   messages: CanonicalMessage[],
   stream = false,
-): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
-  if (source.provider === 'anthropic') {
+): { provider: Span['provider']; url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  const lowerModel = model.toLowerCase();
+  const effectiveProvider: Span['provider'] = lowerModel.startsWith('claude')
+    ? 'anthropic'
+    : lowerModel.startsWith('gemini')
+      ? 'gemini'
+      : source.provider === 'anthropic' || source.provider === 'gemini'
+        ? source.provider
+        : 'openai';
+
+  if (effectiveProvider === 'anthropic') {
     const sys = messages.find((m) => m.role === 'system')?.content;
     const conv = messages
       .filter((m) => m.role !== 'system')
@@ -169,6 +150,7 @@ function buildProviderPayload(
         content: m.content,
       }));
     return {
+      provider: 'anthropic',
       url: '/v1/messages',
       headers: {
         'content-type': 'application/json',
@@ -185,7 +167,7 @@ function buildProviderPayload(
     };
   }
 
-  if (source.provider === 'gemini') {
+  if (effectiveProvider === 'gemini') {
     const sys = messages.find((m) => m.role === 'system')?.content;
     const contents = messages
       .filter((m) => m.role !== 'system')
@@ -195,6 +177,7 @@ function buildProviderPayload(
       }));
     const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     return {
+      provider: 'gemini',
       url: `/v1beta/models/${encodeURIComponent(model)}:${action}`,
       headers: { 'content-type': 'application/json' },
       body: {
@@ -205,7 +188,6 @@ function buildProviderPayload(
     };
   }
 
-  // OpenAI-compatible (preserving original tools / tool_choice / response_format schemas)
   const rawReqObj =
     source.rawRequest && typeof source.rawRequest === 'object'
       ? (source.rawRequest as Record<string, unknown>)
@@ -217,6 +199,7 @@ function buildProviderPayload(
     rawReqObj.response_format !== undefined ? rawReqObj.response_format : undefined;
 
   return {
+    provider: 'openai',
     url: '/v1/chat/completions',
     headers: { 'content-type': 'application/json' },
     body: {
@@ -247,6 +230,10 @@ function buildProviderPayload(
   };
 }
 
+/**
+ * 100% Real Time-Travel Replay against upstream LLM providers (zero fake simulation).
+ * Uses either an explicitly supplied API key/upstreamUrl or the user's local provider env var.
+ */
 export async function executeTimeTravelReplay(
   sourceSpan: Span,
   req: ReplayRequest,
@@ -261,150 +248,83 @@ export async function executeTimeTravelReplay(
   );
   const mutations = buildMutationsList(sourceSpan, req, mutatedTools, finalMessages);
 
-  const requestedMode = req.mode ?? (req.apiKey || req.upstreamUrl ? 'live' : 'mock');
-  const startedAt = Date.now();
-
-  let replayedSpan: Span;
-
-  if (requestedMode === 'live') {
-    const fetchFn = options.fetchImpl ?? fetch;
-    const payload = buildProviderPayload(sourceSpan, model, temperature, finalMessages);
-
-    const defaultOpenAiOrDeepSeek = model.toLowerCase().startsWith('deepseek')
-      ? (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com')
-      : (options.defaultOpenAiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com');
-
-    const baseUrl = (
-      req.upstreamUrl ??
-      (sourceSpan.provider === 'anthropic'
-        ? (options.defaultAnthropicBaseUrl ?? 'https://api.anthropic.com')
-        : sourceSpan.provider === 'gemini'
-          ? (options.defaultGeminiBaseUrl ?? 'https://generativelanguage.googleapis.com')
-          : defaultOpenAiOrDeepSeek)
-    ).replace(/\/$/, '');
-
-    const headers: Record<string, string> = { ...payload.headers };
-    if (req.apiKey) {
-      if (sourceSpan.provider === 'anthropic') {
-        headers['x-api-key'] = req.apiKey;
-      } else if (sourceSpan.provider === 'gemini') {
-        headers['x-goog-api-key'] = req.apiKey;
-      } else {
-        headers['authorization'] = `Bearer ${req.apiKey}`;
-      }
-    }
-
-    const response = await fetchFn(`${baseUrl}${payload.url}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload.body),
-    });
-    const endedAt = Date.now();
-    const textBody = await response.text();
-    let jsonBody: unknown = textBody;
-    try {
-      jsonBody = JSON.parse(textBody);
-    } catch {
-      // keep raw string
-    }
-
-    const parsed = parseProviderResponse(sourceSpan.provider, jsonBody, response.status);
-    const usage = ensureUsage(parsed.usage, finalMessages, parsed.outputText, parsed.toolCalls);
-    const latencyMs = Math.max(1, endedAt - startedAt);
-    const costUsd = calculateCostUsd(parsed.model ?? model, usage);
-
-    replayedSpan = {
-      id: `replay_${randomUUID().slice(0, 10)}`,
-      traceId: sourceSpan.traceId,
-      parentSpanId: sourceSpan.id,
-      stepIndex: sourceSpan.stepIndex,
-      provider: sourceSpan.provider,
-      model: parsed.model ?? model,
-      endpoint: payload.url,
-      method: 'POST',
-      statusCode: response.status,
-      status: response.status >= 400 ? 'error' : 'replayed',
-      stream: false,
-      startedAt,
-      endedAt,
-      temperature,
-      maxTokens: sourceSpan.maxTokens,
-      messages: finalMessages,
-      reasoningText: parsed.reasoningText,
-      outputText: parsed.outputText,
-      toolCalls: parsed.toolCalls,
-      errorMessage: parsed.errorMessage,
-      metrics: {
-        latencyMs,
-        ttftMs: null,
-        tokensPerSec:
-          usage.completionTokens > 0
-            ? Number((usage.completionTokens / (latencyMs / 1000)).toFixed(1))
-            : null,
-        costUsd,
-        usage,
-      },
-      requestHeaders: { 'content-type': 'application/json' },
-      rawRequest: payload.body,
-      rawResponse: jsonBody,
-      replayMeta: {
-        sourceSpanId: sourceSpan.id,
-        mode: 'live',
-        mutations,
-      },
-    };
-  } else {
-    const sim = simulateMockReplay(sourceSpan, model, finalMessages, mutations);
-    const promptText = finalMessages.map((m) => `${m.role}:${m.content}`).join('\n');
-    const promptTokens = estimateTokens(promptText);
-    const completionTokens = estimateTokens(
-      `${sim.outputText}${sim.toolCalls.length ? JSON.stringify(sim.toolCalls) : ''}`,
+  const { baseUrl, resolvedApiKey } = resolveUpstreamEndpoint(sourceSpan, model, req, options);
+  if (!resolvedApiKey && !req.upstreamUrl && !options.fetchImpl) {
+    throw new Error(
+      `No API key found for "${model}". Pass apiKey in the Replay form or set OPENAI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY / GEMINI_API_KEY in your environment.`,
     );
-    const usage = {
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-      estimated: true,
-    };
-    const costUsd = calculateCostUsd(model, usage);
-    const endedAt = startedAt + sim.latencyMs;
-
-    replayedSpan = {
-      id: `replay_${randomUUID().slice(0, 10)}`,
-      traceId: sourceSpan.traceId,
-      parentSpanId: sourceSpan.id,
-      stepIndex: sourceSpan.stepIndex,
-      provider: sourceSpan.provider,
-      model,
-      endpoint: sourceSpan.endpoint,
-      method: 'POST',
-      statusCode: 200,
-      status: 'replayed',
-      stream: false,
-      startedAt,
-      endedAt,
-      temperature,
-      maxTokens: sourceSpan.maxTokens,
-      messages: finalMessages,
-      outputText: sim.outputText,
-      toolCalls: sim.toolCalls,
-      metrics: {
-        latencyMs: sim.latencyMs,
-        ttftMs: sim.ttftMs,
-        tokensPerSec: Number((completionTokens / (sim.latencyMs / 1000)).toFixed(1)),
-        costUsd,
-        usage,
-      },
-      requestHeaders: { 'x-traceflight-replay-mode': 'mock' },
-      rawRequest: { model, temperature, messages: finalMessages },
-      rawResponse: { simulated: true, outputText: sim.outputText, toolCalls: sim.toolCalls },
-      replayMeta: {
-        sourceSpanId: sourceSpan.id,
-        mode: 'mock',
-        mutations,
-      },
-    };
   }
+
+  const fetchFn = options.fetchImpl ?? fetch;
+  const payload = buildProviderPayload(sourceSpan, model, temperature, finalMessages, false);
+  const headers: Record<string, string> = { ...payload.headers };
+  if (resolvedApiKey) {
+    if (payload.provider === 'anthropic') headers['x-api-key'] = resolvedApiKey;
+    else if (payload.provider === 'gemini') headers['x-goog-api-key'] = resolvedApiKey;
+    else headers['authorization'] = `Bearer ${resolvedApiKey}`;
+  }
+
+  const startedAt = Date.now();
+  const response = await fetchFn(`${baseUrl}${payload.url}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload.body),
+  });
+  const endedAt = Date.now();
+  const textBody = await response.text();
+  let jsonBody: unknown = textBody;
+  try {
+    jsonBody = JSON.parse(textBody);
+  } catch {
+    // keep raw text
+  }
+
+  const parsed = parseProviderResponse(payload.provider, jsonBody, response.status);
+  const usage = ensureUsage(parsed.usage, finalMessages, parsed.outputText, parsed.toolCalls);
+  const latencyMs = Math.max(1, endedAt - startedAt);
+  const finalModel = parsed.model ?? model;
+
+  const replayedSpan: Span = {
+    id: `replay_${randomUUID().slice(0, 10)}`,
+    traceId: sourceSpan.traceId,
+    parentSpanId: sourceSpan.id,
+    stepIndex: sourceSpan.stepIndex,
+    provider: payload.provider,
+    model: finalModel,
+    requestedModel: model,
+    endpoint: payload.url,
+    method: 'POST',
+    statusCode: response.status,
+    status: response.status >= 400 ? 'error' : 'replayed',
+    stream: false,
+    startedAt,
+    endedAt,
+    temperature,
+    maxTokens: sourceSpan.maxTokens,
+    messages: finalMessages,
+    reasoningText: parsed.reasoningText,
+    outputText: parsed.outputText,
+    toolCalls: parsed.toolCalls,
+    errorMessage: parsed.errorMessage,
+    metrics: {
+      latencyMs,
+      ttftMs: null,
+      tokensPerSec:
+        usage.completionTokens > 0
+          ? Number((usage.completionTokens / (latencyMs / 1000)).toFixed(1))
+          : null,
+      costUsd: calculateCostUsd(finalModel, usage),
+      usage,
+    },
+    requestHeaders: { 'content-type': 'application/json' },
+    rawRequest: payload.body,
+    rawResponse: jsonBody,
+    replayMeta: {
+      sourceSpanId: sourceSpan.id,
+      mode: 'live',
+      mutations,
+    },
+  };
 
   return {
     originalSpan: sourceSpan,
@@ -414,9 +334,8 @@ export async function executeTimeTravelReplay(
 }
 
 /**
- * Streaming SSE Time-Travel Replay: streams real-time reasoning & output tokens
- * from upstream (or deterministic chunked simulation in mock mode) while measuring
- * exact TTFT and returning the full ReplayResult + diff upon completion.
+ * 100% Real Streaming SSE Time-Travel Replay: streams reasoning & text tokens
+ * token-by-token from upstream while capturing exact TTFT and computing ReplayDiff.
  */
 export async function executeStreamingTimeTravelReplay(
   sourceSpan: Span,
@@ -424,16 +343,6 @@ export async function executeStreamingTimeTravelReplay(
   callbacks: StreamingReplayCallbacks = {},
   options: ReplayOptions = {},
 ): Promise<ReplayResult> {
-  const requestedMode = req.mode ?? (req.apiKey || req.upstreamUrl ? 'live' : 'mock');
-  if (requestedMode !== 'live') {
-    const result = await executeTimeTravelReplay(sourceSpan, { ...req, mode: 'mock' }, options);
-    const words = result.replayedSpan.outputText.split(/(\s+)/);
-    for (const part of words) {
-      if (part) callbacks.onText?.(part);
-    }
-    return result;
-  }
-
   const model = req.model?.trim() || sourceSpan.requestedModel || sourceSpan.model;
   const temperature = req.temperature ?? sourceSpan.temperature;
   const baseMessages = req.messages ?? sourceSpan.messages;
@@ -443,26 +352,20 @@ export async function executeStreamingTimeTravelReplay(
   );
   const mutations = buildMutationsList(sourceSpan, req, mutatedTools, finalMessages);
 
+  const { baseUrl, resolvedApiKey } = resolveUpstreamEndpoint(sourceSpan, model, req, options);
+  if (!resolvedApiKey && !req.upstreamUrl && !options.fetchImpl) {
+    throw new Error(
+      `No API key found for "${model}". Pass apiKey in the Replay form or set OPENAI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY / GEMINI_API_KEY in your environment.`,
+    );
+  }
+
   const fetchFn = options.fetchImpl ?? fetch;
   const payload = buildProviderPayload(sourceSpan, model, temperature, finalMessages, true);
-  const defaultOpenAiOrDeepSeek = model.toLowerCase().startsWith('deepseek')
-    ? (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com')
-    : (options.defaultOpenAiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com');
-
-  const baseUrl = (
-    req.upstreamUrl ??
-    (sourceSpan.provider === 'anthropic'
-      ? (options.defaultAnthropicBaseUrl ?? 'https://api.anthropic.com')
-      : sourceSpan.provider === 'gemini'
-        ? (options.defaultGeminiBaseUrl ?? 'https://generativelanguage.googleapis.com')
-        : defaultOpenAiOrDeepSeek)
-  ).replace(/\/$/, '');
-
   const headers: Record<string, string> = { ...payload.headers };
-  if (req.apiKey) {
-    if (sourceSpan.provider === 'anthropic') headers['x-api-key'] = req.apiKey;
-    else if (sourceSpan.provider === 'gemini') headers['x-goog-api-key'] = req.apiKey;
-    else headers['authorization'] = `Bearer ${req.apiKey}`;
+  if (resolvedApiKey) {
+    if (payload.provider === 'anthropic') headers['x-api-key'] = resolvedApiKey;
+    else if (payload.provider === 'gemini') headers['x-goog-api-key'] = resolvedApiKey;
+    else headers['authorization'] = `Bearer ${resolvedApiKey}`;
   }
 
   const startedAt = Date.now();
@@ -474,7 +377,6 @@ export async function executeStreamingTimeTravelReplay(
 
   const contentType = response.headers.get('content-type') ?? '';
   if (!response.ok || !contentType.toLowerCase().includes('text/event-stream') || !response.body) {
-    // Graceful fallback for error payloads or non-SSE responses
     const endedAt = Date.now();
     const rawText = await response.text();
     let jsonBody: unknown = rawText;
@@ -483,18 +385,19 @@ export async function executeStreamingTimeTravelReplay(
     } catch {
       // keep raw
     }
-    const parsed = parseProviderResponse(sourceSpan.provider, jsonBody, response.status);
+    const parsed = parseProviderResponse(payload.provider, jsonBody, response.status);
     if (parsed.reasoningText) callbacks.onReasoning?.(parsed.reasoningText);
     if (parsed.outputText) callbacks.onText?.(parsed.outputText);
     const usage = ensureUsage(parsed.usage, finalMessages, parsed.outputText, parsed.toolCalls);
     const latencyMs = Math.max(1, endedAt - startedAt);
+    const finalModel = parsed.model ?? model;
     const replayedSpan: Span = {
       id: `replay_${randomUUID().slice(0, 10)}`,
       traceId: sourceSpan.traceId,
       parentSpanId: sourceSpan.id,
       stepIndex: sourceSpan.stepIndex,
-      provider: sourceSpan.provider,
-      model: parsed.model ?? model,
+      provider: payload.provider,
+      model: finalModel,
       requestedModel: model,
       endpoint: payload.url,
       method: 'POST',
@@ -517,7 +420,7 @@ export async function executeStreamingTimeTravelReplay(
           usage.completionTokens > 0
             ? Number((usage.completionTokens / (latencyMs / 1000)).toFixed(1))
             : null,
-        costUsd: calculateCostUsd(parsed.model ?? model, usage),
+        costUsd: calculateCostUsd(finalModel, usage),
         usage,
       },
       requestHeaders: { 'content-type': 'application/json' },
@@ -532,7 +435,7 @@ export async function executeStreamingTimeTravelReplay(
     };
   }
 
-  const accumulator = new StreamResponseAccumulator(sourceSpan.provider);
+  const accumulator = new StreamResponseAccumulator(payload.provider);
   const decoder = new TextDecoder('utf-8');
   let emittedTextLen = 0;
   let emittedReasoningLen = 0;
@@ -545,7 +448,6 @@ export async function executeStreamingTimeTravelReplay(
       const chunkText = decoder.decode(value, { stream: true });
       accumulator.ingestChunk(chunkText, Date.now());
 
-      // Emit incremental reasoning & text deltas non-destructively for live Studio streaming
       const snapshot = accumulator.peek();
       if (snapshot.reasoningText.length > emittedReasoningLen) {
         callbacks.onReasoning?.(snapshot.reasoningText.slice(emittedReasoningLen));
@@ -583,7 +485,7 @@ export async function executeStreamingTimeTravelReplay(
     traceId: sourceSpan.traceId,
     parentSpanId: sourceSpan.id,
     stepIndex: sourceSpan.stepIndex,
-    provider: sourceSpan.provider,
+    provider: payload.provider,
     model: finalModel,
     requestedModel: model,
     endpoint: payload.url,
@@ -622,10 +524,6 @@ export async function executeStreamingTimeTravelReplay(
   };
 }
 
-/**
- * Parallel Multi-Model A/B Replay Arena: replays the exact same captured Agent step
- * concurrently across up to 5 candidate models and ranks them by latency and USD cost.
- */
 export async function executeParallelModelCompare(
   sourceSpan: Span,
   req: CompareModelsRequest,
@@ -654,7 +552,7 @@ export async function executeParallelModelCompare(
     };
   });
 
-  const successful = entries.filter((e) => e.ok && e.result);
+  const successful = entries.filter((e) => e.ok && e.result && e.result.replayedSpan.status !== 'error');
   const fastest = successful.reduce<ModelCompareEntry | undefined>(
     (best, cur) =>
       !best || cur.result!.replayedSpan.metrics.latencyMs < best.result!.replayedSpan.metrics.latencyMs

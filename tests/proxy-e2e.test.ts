@@ -114,33 +114,24 @@ test('E2E: Streaming SSE proxy forwards chunks live, captures TTFT/usage, and se
     assert.ok(span.metrics.ttftMs !== null && span.metrics.ttftMs > 0);
     assert.equal(span.requestHeaders['authorization'], '[REDACTED_HEADER]');
 
-    // 3. Verify Studio Time-Travel Replay API works on captured span
-    const replayRes = await fetch(`http://127.0.0.1:${boundStudio.port}/api/replay`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        sourceSpanId: span.id,
-        mode: 'mock',
-        model: 'gemini-2.5-flash',
-      }),
-    });
-    assert.equal(replayRes.status, 200);
-    const { result } = (await replayRes.json()) as {
-      result: { replayedSpan: { status: string; model: string } };
+    // 3. Verify Studio API serves analytics & FTS5 search
+    const analyticsRes = await fetch(`http://127.0.0.1:${boundStudio.port}/api/analytics`);
+    assert.equal(analyticsRes.status, 200);
+    const { analytics } = (await analyticsRes.json()) as {
+      analytics: { totalSpans: number; totalTokens: number };
     };
-    assert.equal(result.replayedSpan.status, 'replayed');
-    assert.equal(result.replayedSpan.model, 'gemini-2.5-flash');
+    assert.equal(analytics.totalSpans, 1);
+    assert.equal(analytics.totalTokens, 138);
 
-    // 4. Verify Studio HTML injects a cryptographic CSP nonce
-    const htmlRes = await fetch(`http://127.0.0.1:${boundStudio.port}/`);
-    assert.equal(htmlRes.status, 200);
-    const csp = htmlRes.headers.get('content-security-policy') ?? '';
-    const html = await htmlRes.text();
-    assert.ok(csp.includes("'nonce-"), 'Expected per-request CSP nonce');
-    assert.ok(!html.includes('{{CSP_NONCE}}'), 'Expected nonce placeholder to be replaced');
+    const searchRes = await fetch(`http://127.0.0.1:${boundStudio.port}/api/search?q=TraceFlight`);
+    assert.equal(searchRes.status, 200);
+    const { hits } = (await searchRes.json()) as { hits: Array<{ spanId: string }> };
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0]?.spanId, span.id);
   } finally {
     await proxy.stop();
     await studio.stop();
     await new Promise<void>((r) => upstream.server.close(() => r()));
+    store.close();
   }
 });

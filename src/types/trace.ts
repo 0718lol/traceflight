@@ -1,6 +1,6 @@
 export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'unknown';
 
-export type SpanStatus = 'ok' | 'error' | 'replayed' | 'aborted';
+export type SpanStatus = 'ok' | 'error' | 'replayed' | 'aborted' | 'blocked';
 
 export type SpanKind = 'llm' | 'mcp_tool';
 
@@ -119,13 +119,60 @@ export interface TraceDetail extends TraceSummary {
 
 export interface ReplayRequest {
   sourceSpanId: string;
-  mode?: 'live' | 'mock';
   model?: string;
   temperature?: number;
   messages?: CanonicalMessage[];
   mockToolOutputs?: Record<string, string>;
   upstreamUrl?: string;
   apiKey?: string;
+}
+
+export interface GuardrailPolicy {
+  enabled: boolean;
+  maxTraceCostUsd: number | null;
+  maxIdenticalToolLoops: number | null;
+}
+
+export interface GuardrailDecision {
+  blocked: boolean;
+  reason?: string;
+  rule?: 'max_trace_cost' | 'max_tool_loops';
+}
+
+export interface FtsSearchHit {
+  spanId: string;
+  traceId: string;
+  model: string;
+  status: SpanStatus;
+  startedAt: number;
+  snippet: string;
+}
+
+export interface ModelAnalyticsRow {
+  model: string;
+  provider: ProviderKind;
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalCostUsd: number;
+  avgLatencyMs: number;
+  avgTtftMs: number | null;
+}
+
+export interface AnalyticsSummary {
+  totalTraces: number;
+  totalSpans: number;
+  totalCostUsd: number;
+  totalTokens: number;
+  totalCachedTokens: number;
+  errorCount: number;
+  abortedCount: number;
+  blockedCount: number;
+  avgTtftMs: number | null;
+  avgLatencyMs: number;
+  byModel: ModelAnalyticsRow[];
+  byProvider: Array<{ provider: ProviderKind; requests: number; totalCostUsd: number; totalTokens: number }>;
 }
 
 export interface DiffLine {

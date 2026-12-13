@@ -49,7 +49,6 @@ export interface EvalCaseReport {
 
 export interface EvalSuiteReport {
   suiteName: string;
-  mode: 'mock' | 'live';
   passed: boolean;
   totalCases: number;
   passedCases: number;
@@ -167,14 +166,13 @@ function evaluateSpanAssertions(span: Span, rules: EvalCaseAssertions): EvalAsse
 }
 
 /**
- * Runs an executable TraceFlight Eval Suite (CI Gate) in mock or live mode.
- * Non-zero failure count allows CI pipelines to block prompt/model regressions automatically.
+ * Runs an executable TraceFlight Eval Suite (CI Gate) against real upstream LLM APIs
+ * (or an injected HTTP fetch implementation in automated tests).
  */
 export async function runEvalSuite(
   suite: EvalSuite,
-  options: { mode?: 'mock' | 'live'; apiKey?: string; upstreamUrl?: string } & ReplayOptions = {},
+  options: { apiKey?: string; upstreamUrl?: string } & ReplayOptions = {},
 ): Promise<EvalSuiteReport> {
-  const mode = options.mode ?? (options.apiKey ? 'live' : 'mock');
   const results: EvalCaseReport[] = [];
 
   for (const evalCase of suite.cases) {
@@ -194,9 +192,7 @@ export async function runEvalSuite(
       endedAt: Date.now() + 500,
       messages: evalCase.messages,
       outputText: '',
-      toolCalls: evalCase.assertions.forbidTool
-        ? [{ id: 'prev_loop', name: evalCase.assertions.forbidTool, arguments: '{}' }]
-        : [],
+      toolCalls: [],
       metrics: {
         latencyMs: 500,
         ttftMs: 120,
@@ -213,7 +209,6 @@ export async function runEvalSuite(
       syntheticSource,
       {
         sourceSpanId: syntheticSource.id,
-        mode,
         model: evalCase.model,
         messages: evalCase.messages,
         mockToolOutputs: evalCase.mockToolOutputs,
@@ -243,7 +238,6 @@ export async function runEvalSuite(
 
   return {
     suiteName: suite.name,
-    mode,
     passed: failedCases === 0,
     totalCases: results.length,
     passedCases,
