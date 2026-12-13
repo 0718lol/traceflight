@@ -9,6 +9,12 @@ import {
   parseProviderRequest,
   parseProviderResponse,
 } from '../core/adapters.js';
+import {
+  buildMcpSpan,
+  isJsonRpcRequest,
+  parseMcpRequest,
+  parseMcpResponse,
+} from '../core/mcp-parser.js';
 import { calculateCostUsd } from '../core/pricing.js';
 import { redactHeaders } from '../core/redactor.js';
 import { StreamResponseAccumulator } from '../core/sse-parser.js';
@@ -21,6 +27,7 @@ export interface ProxyServerOptions {
   openaiUpstream?: string;
   anthropicUpstream?: string;
   geminiUpstream?: string;
+  mcpUpstream?: string;
   maxBodyBytes?: number;
 }
 
@@ -70,11 +77,21 @@ function resolveUpstream(
     process.env.GEMINI_BASE_URL ??
     'https://generativelanguage.googleapis.com'
   ).replace(/\/$/, '');
+  const mcpBase = (
+    options.mcpUpstream ??
+    process.env.MCP_UPSTREAM_URL ??
+    'http://127.0.0.1:3000'
+  ).replace(/\/$/, '');
 
   let base = openaiBase;
   let forwardPath = pathname;
+  let resolvedProvider: ProviderKind = provider;
 
-  if (pathname.startsWith('/anthropic/')) {
+  if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
+    resolvedProvider = 'mcp';
+    base = mcpBase;
+    forwardPath = pathname === '/mcp' ? '/mcp' : pathname.slice('/mcp'.length) || '/';
+  } else if (pathname.startsWith('/anthropic/')) {
     base = anthropicBase;
     forwardPath = pathname.slice('/anthropic'.length);
   } else if (provider === 'anthropic') {
@@ -90,7 +107,7 @@ function resolveUpstream(
   }
 
   const targetUrl = new URL(`${forwardPath}${parsedIncoming.search}`, `${base}/`);
-  return { provider, targetUrl };
+  return { provider: resolvedProvider, targetUrl };
 }
 
 function readRequestBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -177,12 +194,19 @@ export class TraceProxyServer {
       }
     }
 
+    const isMcp = provider === 'mcp' || isJsonRpcRequest(parsedReqJson);
+    const parsedMcpReq = isMcp ? parseMcpRequest(parsedReqJson) : null;
     const parsedReq = parseProviderRequest(provider, req.url ?? '/', parsedReqJson);
     const explicitTraceId = req.headers['x-traceflight-trace-id'];
+    const mcpSessionId = req.headers['mcp-session-id'];
     const traceId =
       typeof explicitTraceId === 'string' && explicitTraceId.trim()
         ? explicitTraceId.trim()
-        : deriveAutoTraceId(parsedReq.provider, parsedReq.messages);
+        : isMcp && typeof mcpSessionId === 'string' && mcpSessionId.trim()
+          ? `trace_mcp_${mcpSessionId.trim().slice(0, 16)}`
+          : isMcp
+            ? 'trace_mcp_http_default'
+            : deriveAutoTraceId(parsedReq.provider, parsedReq.messages);
 
     // Strip hop-by-hop & internal headers before forwarding upstream
     const forwardHeaders: Record<string, string | string[]> = {};
@@ -227,7 +251,8 @@ export class TraceProxyServer {
         responseHeaders['x-traceflight-trace-id'] = traceId;
         res.writeHead(statusCode, responseHeaders);
 
-        const accumulator = isEventStream ? new StreamResponseAccumulator(parsedReq.provider) : null;
+        const accumulator =
+          !isMcp && isEventStream ? new StreamResponseAccumulator(parsedReq.provider) : null;
         const utf8Decoder = new StringDecoder('utf8');
         const bufferedChunks: Buffer[] = [];
         let capturedBytes = 0;
@@ -248,6 +273,27 @@ export class TraceProxyServer {
         upstreamRes.on('end', () => {
           res.end();
           const endedAt = Date.now();
+
+          if (isMcp && parsedMcpReq) {
+            const fullText = Buffer.concat(bufferedChunks).toString('utf8');
+            const parsedMcpResp = parseMcpResponse(fullText, isEventStream);
+            const mcpSpan = buildMcpSpan({
+              traceId,
+              stepIndex: this.store.nextStepIndex(traceId),
+              transport: 'http',
+              endpoint: req.url ?? '/mcp',
+              statusCode,
+              startedAt,
+              endedAt,
+              request: parsedMcpReq,
+              response: parsedMcpResp,
+              requestHeaders: redactHeaders(req.headers),
+              rawRequest: parsedReqJson,
+            });
+            this.store.addSpan(mcpSpan);
+            return;
+          }
+
           const latencyMs = Math.max(1, endedAt - startedAt);
 
           let finalModel = parsedReq.model;

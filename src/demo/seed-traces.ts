@@ -369,5 +369,137 @@ export function buildDemoSpans(now: number = Date.now()): Span[] {
     rawResponse: { usageMetadata: gUsage },
   });
 
+  // =========================================================================
+  // Trace 4: MCP Server Tool Calls (JSON-RPC 2.0 HTTP + Stdio Interception)
+  // =========================================================================
+  const t4 = 'trace_mcp_tools_04';
+  const t4Base = now - 60_000;
+  spans.push(
+    {
+      id: 'mcp_demo_1',
+      traceId: t4,
+      stepIndex: 1,
+      spanKind: 'mcp_tool',
+      provider: 'mcp',
+      model: 'mcp:tools/list',
+      endpoint: 'stdio://npx @modelcontextprotocol/server-postgres',
+      method: 'STDIO',
+      statusCode: 200,
+      status: 'ok',
+      stream: false,
+      startedAt: t4Base,
+      endedAt: t4Base + 38,
+      messages: [{ role: 'user', name: 'tools/list', content: 'tools/list\n{}' }],
+      outputText: 'Listed 3 MCP tool(s): query_readonly, list_tables, describe_table',
+      toolCalls: [],
+      metrics: {
+        latencyMs: 38,
+        ttftMs: null,
+        tokensPerSec: null,
+        costUsd: 0,
+        usage: { promptTokens: 4, completionTokens: 18, totalTokens: 22, estimated: true },
+      },
+      requestHeaders: { 'x-mcp-transport': 'stdio' },
+      rawRequest: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+      rawResponse: { jsonrpc: '2.0', id: 1, result: { tools: ['query_readonly', 'list_tables', 'describe_table'] } },
+      mcpMeta: { jsonRpcId: 1, rpcMethod: 'tools/list', transport: 'stdio', isToolError: false },
+    },
+    {
+      id: 'mcp_demo_2',
+      traceId: t4,
+      stepIndex: 2,
+      spanKind: 'mcp_tool',
+      provider: 'mcp',
+      model: 'mcp:query_readonly',
+      endpoint: '/mcp',
+      method: 'POST',
+      statusCode: 200,
+      status: 'error',
+      stream: false,
+      startedAt: t4Base + 120,
+      endedAt: t4Base + 640,
+      messages: [
+        {
+          role: 'user',
+          name: 'tools/call',
+          content: 'tools/call -> query_readonly\n{"sql":"SELECT * FROM orders WHERE id = \'ORD-99412\'"}',
+        },
+      ],
+      outputText: 'ERROR: relation "orders" timed out on replica shard_2 after 500ms',
+      toolCalls: [
+        {
+          id: 'mcp_2',
+          name: 'query_readonly',
+          arguments: '{"sql":"SELECT * FROM orders WHERE id = \'ORD-99412\'"}',
+        },
+      ],
+      errorMessage: 'ERROR: relation "orders" timed out on replica shard_2 after 500ms',
+      metrics: {
+        latencyMs: 520,
+        ttftMs: null,
+        tokensPerSec: null,
+        costUsd: 0,
+        usage: { promptTokens: 24, completionTokens: 19, totalTokens: 43, estimated: true },
+      },
+      requestHeaders: { 'content-type': 'application/json', 'mcp-session-id': 'sess_demo_04' },
+      rawRequest: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'query_readonly' } },
+      rawResponse: { jsonrpc: '2.0', id: 2, result: { isError: true } },
+      mcpMeta: {
+        jsonRpcId: 2,
+        rpcMethod: 'tools/call',
+        toolName: 'query_readonly',
+        transport: 'http',
+        isToolError: true,
+      },
+    },
+    {
+      id: 'mcp_demo_3',
+      traceId: t4,
+      stepIndex: 3,
+      spanKind: 'mcp_tool',
+      provider: 'mcp',
+      model: 'mcp:query_readonly',
+      endpoint: '/mcp',
+      method: 'POST',
+      statusCode: 200,
+      status: 'ok',
+      stream: false,
+      startedAt: t4Base + 750,
+      endedAt: t4Base + 835,
+      messages: [
+        {
+          role: 'user',
+          name: 'tools/call',
+          content: 'tools/call -> query_readonly\n{"sql":"SELECT id, amount_usd, status FROM archive_orders_v2 WHERE id = \'ORD-99412\'"}',
+        },
+      ],
+      outputText: '[{"id":"ORD-99412","amount_usd":149.00,"status":"delivered_damaged"}]',
+      toolCalls: [
+        {
+          id: 'mcp_3',
+          name: 'query_readonly',
+          arguments: '{"sql":"SELECT id, amount_usd, status FROM archive_orders_v2 WHERE id = \'ORD-99412\'"}',
+        },
+      ],
+      metrics: {
+        latencyMs: 85,
+        ttftMs: null,
+        tokensPerSec: null,
+        costUsd: 0,
+        usage: { promptTokens: 32, completionTokens: 21, totalTokens: 53, estimated: true },
+      },
+      requestHeaders: { 'content-type': 'application/json', 'mcp-session-id': 'sess_demo_04' },
+      rawRequest: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'query_readonly' } },
+      rawResponse: { jsonrpc: '2.0', id: 3, result: { isError: false } },
+      mcpMeta: {
+        jsonRpcId: 3,
+        rpcMethod: 'tools/call',
+        toolName: 'query_readonly',
+        transport: 'http',
+        isToolError: false,
+      },
+    },
+  );
+
   return spans;
 }

@@ -11,9 +11,9 @@
 **TraceFlight — 本地优先的 AI Agent 流式代理与时间旅行调试器（开源项目）**  
 `TypeScript` · `Node.js` · `HTTP/SSE Proxy` · `LLM Observability` · `Zero Dependencies`
 - **背景与架构**：针对 AI Agent 开发中多步 Tool Calling 排障难、重跑成本高、SaaS 监控隐私泄露等痛点，独立设计并实现了零运行时依赖的本地 LLM 代理与 Studio 调试台，通过环境变量零侵入接入 OpenAI / Anthropic / Gemini。
-- **零缓冲流式代理（Zero-Buffering SSE Tee）**：设计流式旁路分流（Tee）转发架构，在毫秒级直通转发上游 TCP 分块、不增加 TTFT（首字延迟）的前提下，结合 `StringDecoder` 与增量 SSE 状态机精准还原跨包切片的文本、`tool_calls` 参数与 Token/费用统计。
+- **零缓冲流式代理与 MCP 拦截（v0.2）**：设计流式旁路分流（Tee）转发架构，结合 `StringDecoder` 与增量 SSE 状态机精准还原跨包切片的文本、`tool_calls` 参数与 Token/费用统计；实测 25 并发 150 路 SSE 流下 **TTFT p50 仅增加 +0.96 ms**，吞吐达 **519 req/s（9,347 chunks/s）**、堆内存增量仅 2.45 MB、Span 捕获率 100%。同时支持 **MCP Streamable HTTP（`/mcp`）与 Stdio 透明包裹（`traceflight mcp -- <cmd>`）** 拦截 `tools/call` 与错误诊断。
 - **异常检测与时间旅行回放**：实现基于 Canonical IR 的多厂商协议适配层与异常诊断引擎（JSON 键序归一化识别死循环工具调用、上下文膨胀检测、延迟/费用告警）；构建单步 **Time-Travel Replay** 引擎，支持在第 $N$ 步热改 Prompt、Mock 工具返回值与切换模型，并输出 LCS 行级 Diff 与 Token/费用变化对比。
-- **工程化与安全加固**：实现追加式 JSONL WAL 崩溃安全存储、PII/API Key 自动脱敏导出（Markdown 复盘报告 + 可执行 `node:test` 回归测试）、Per-Request CSP Nonce 与 Fetch Metadata 防跨站攻击，覆盖 13 项单元与全链路 E2E 流式集成测试。
+- **工程化与安全加固**：实现追加式 JSONL WAL 崩溃安全存储、PII/API Key 自动脱敏导出（Markdown 复盘报告 + 可执行 `node:test` 回归测试）、Per-Request CSP Nonce 与 Fetch Metadata 防跨站攻击，覆盖 16 项单元与全链路 E2E 流式/MCP 集成测试。
 
 ### English Resume Bullets (For Global / Top AI Startups)
 

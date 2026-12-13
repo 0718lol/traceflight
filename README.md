@@ -1,9 +1,9 @@
 # TraceFlight
 
-**Local-first AI Agent Flight Recorder, Zero-Buffering Streaming LLM Proxy, and Time-Travel Debugger.**
+**Local-first AI Agent & MCP Flight Recorder, Zero-Buffering Streaming Proxy, and Time-Travel Debugger.**
 
 > Stop burning tokens re-running 12-step AI Agents from scratch just to debug step 7.  
-> Intercept OpenAI, Anthropic, and Gemini calls locally with **zero runtime dependencies**, auto-detect infinite tool loops & context bloat, replay any step with edited prompts or mocked tool outputs, and export redacted regression tests.
+> Intercept **OpenAI, Anthropic, Gemini, and MCP (HTTP & stdio)** calls locally with **zero runtime dependencies** and **< 1 ms p50 TTFT overhead**, auto-detect infinite tool loops & context bloat, replay any step with edited prompts or mocked tool outputs, and export redacted regression tests.
 
 ---
 
@@ -72,9 +72,30 @@ export ANTHROPIC_BASE_URL="http://127.0.0.1:4318/anthropic"
 
 # Gemini REST / SDK
 export GEMINI_BASE_URL="http://127.0.0.1:4318/gemini"
+
+# MCP Streamable HTTP Server (set MCP_UPSTREAM_URL to your upstream MCP server)
+export MCP_UPSTREAM_URL="http://127.0.0.1:3000"
+# Point MCP HTTP client at http://127.0.0.1:4318/mcp
+
+# Wrap ANY local stdio MCP server transparently (Claude Desktop / Cursor / Windsurf)
+traceflight mcp --trace-id my-agent-run -- npx -y @modelcontextprotocol/server-postgres "$DATABASE_URL"
 ```
 
-*(Optional)* Pass `x-traceflight-trace-id: my-run-123` to explicitly group custom runs; otherwise TraceFlight automatically clusters multi-turn calls by system+user conversation prefix hash.
+*(Optional)* Pass `x-traceflight-trace-id: my-run-123` to explicitly group custom runs; otherwise TraceFlight automatically clusters multi-turn calls by system+user conversation prefix hash (and groups MCP HTTP calls by `mcp-session-id`).
+
+---
+
+## Streaming Proxy Benchmark
+
+Reproducible local benchmark (`npm run bench` on Node v24.9.0, 150 concurrent SSE streams, `concurrency=25`, 18 SSE frames/stream):
+
+| Metric | Direct Upstream | TraceFlight Proxy | Overhead |
+| :--- | ---: | ---: | ---: |
+| **TTFT p50** | 1.00 ms | 1.96 ms | **+0.96 ms** |
+| **TTFT p95** | 3.98 ms | 5.99 ms | **+2.01 ms** |
+| **End-to-End p50** | 41.38 ms | 47.45 ms | +6.07 ms |
+| **Throughput** | 599.6 req/s | **519.3 req/s (9,347 chunks/s)** | — |
+| **Span Capture** | — | **150 / 150 (100%)** | **Heap Δ 2.45 MB** |
 
 ---
 
@@ -83,6 +104,7 @@ export GEMINI_BASE_URL="http://127.0.0.1:4318/gemini"
 ```bash
 traceflight start [--proxy-port 4318] [--ui-port 4319] [--data ./.traceflight/traces.jsonl]
 traceflight demo  [--proxy-port 4318] [--ui-port 4319]
+traceflight mcp   [--trace-id <id>] [--data <path>] -- <mcp-server-cmd> [args...]
 traceflight stats [--data ./.traceflight/traces.jsonl]
 traceflight export <traceId> [--format markdown|test]
 ```

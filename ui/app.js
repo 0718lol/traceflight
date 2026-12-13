@@ -383,8 +383,16 @@ function renderTimeline() {
               textContent:
                 span.status === 'replayed'
                   ? `Step ${span.stepIndex} (Replay)`
-                  : `Step ${span.stepIndex}`,
+                  : span.spanKind === 'mcp_tool'
+                    ? `Step ${span.stepIndex} (MCP)`
+                    : `Step ${span.stepIndex}`,
             }),
+            span.mcpMeta
+              ? el('span', {
+                  className: 'badge badge-replay mono',
+                  textContent: `MCP:${span.mcpMeta.transport}`,
+                })
+              : null,
             el('span', { className: 'badge badge-muted mono', textContent: span.model }),
             el('span', { className: `badge ${statusBadgeClass}`, textContent: span.status }),
           ]),

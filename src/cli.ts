@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from './core/exporter.js';
 import { buildDemoSpans } from './demo/seed-traces.js';
+import { McpStdioInterceptor } from './proxy/mcp-stdio.js';
 import { TraceProxyServer } from './proxy/proxy-server.js';
 import { StudioServer } from './server/studio-server.js';
 import { TraceStore } from './storage/trace-store.js';
@@ -9,42 +10,51 @@ import { TraceStore } from './storage/trace-store.js';
 interface CliFlags {
   command: string;
   args: string[];
+  passthroughArgs: string[];
   proxyPort: number;
   uiPort: number;
   host: string;
   dataFile: string;
+  traceId?: string;
   format: 'markdown' | 'test';
 }
 
 function parseArgs(argv: string[]): CliFlags {
   const command = argv[0] ?? 'start';
   const rest = argv.slice(1);
+  const sepIdx = rest.indexOf('--');
+  const flagTokens = sepIdx === -1 ? rest : rest.slice(0, sepIdx);
+  const passthroughArgs = sepIdx === -1 ? [] : rest.slice(sepIdx + 1);
+
   const args: string[] = [];
   let proxyPort = Number(process.env.TRACEFLIGHT_PROXY_PORT ?? 4318);
   let uiPort = Number(process.env.TRACEFLIGHT_UI_PORT ?? 4319);
   let host = process.env.TRACEFLIGHT_HOST ?? '127.0.0.1';
   let dataFile = process.env.TRACEFLIGHT_DATA ?? join(process.cwd(), '.traceflight', 'traces.jsonl');
+  let traceId: string | undefined;
   let format: 'markdown' | 'test' = 'markdown';
 
-  for (let i = 0; i < rest.length; i++) {
-    const token = rest[i]!;
-    if (token === '--proxy-port' && rest[i + 1]) {
-      proxyPort = Number(rest[++i]);
-    } else if (token === '--ui-port' && rest[i + 1]) {
-      uiPort = Number(rest[++i]);
-    } else if (token === '--host' && rest[i + 1]) {
-      host = rest[++i]!;
-    } else if (token === '--data' && rest[i + 1]) {
-      dataFile = rest[++i]!;
-    } else if (token === '--format' && rest[i + 1]) {
-      const f = rest[++i];
+  for (let i = 0; i < flagTokens.length; i++) {
+    const token = flagTokens[i]!;
+    if (token === '--proxy-port' && flagTokens[i + 1]) {
+      proxyPort = Number(flagTokens[++i]);
+    } else if (token === '--ui-port' && flagTokens[i + 1]) {
+      uiPort = Number(flagTokens[++i]);
+    } else if (token === '--host' && flagTokens[i + 1]) {
+      host = flagTokens[++i]!;
+    } else if (token === '--data' && flagTokens[i + 1]) {
+      dataFile = flagTokens[++i]!;
+    } else if (token === '--trace-id' && flagTokens[i + 1]) {
+      traceId = flagTokens[++i]!;
+    } else if (token === '--format' && flagTokens[i + 1]) {
+      const f = flagTokens[++i];
       if (f === 'test' || f === 'markdown') format = f;
     } else {
       args.push(token);
     }
   }
 
-  return { command, args, proxyPort, uiPort, host, dataFile, format };
+  return { command, args, passthroughArgs, proxyPort, uiPort, host, dataFile, traceId, format };
 }
 
 function printHelp(): void {
@@ -52,16 +62,18 @@ function printHelp(): void {
 TraceFlight — Local-first AI Agent Flight Recorder & Time-Travel Debugger
 
 Usage:
-  traceflight start [options]           Start streaming LLM proxy + Studio Web UI
-  traceflight demo  [options]           Start with pre-seeded Agent failure traces (no API key needed)
-  traceflight export <traceId> [opts]   Export redacted Markdown postmortem or regression test
-  traceflight stats [options]           Print summary of recorded local traces
+  traceflight start [options]                 Start streaming LLM + MCP HTTP proxy & Studio UI
+  traceflight demo  [options]                 Start with pre-seeded Agent + MCP failure traces
+  traceflight mcp [opts] -- <cmd> [args...]   Wrap any stdio MCP server & record JSON-RPC calls
+  traceflight export <traceId> [opts]         Export redacted Markdown postmortem or regression test
+  traceflight stats [options]                 Print summary of recorded local traces
 
 Options:
   --proxy-port <port>   Proxy listening port (default: 4318)
   --ui-port <port>      Studio Web UI port (default: 4319)
   --host <addr>         Bind address (default: 127.0.0.1)
   --data <path>         JSONL WAL file path (default: ./.traceflight/traces.jsonl)
+  --trace-id <id>       Trace ID to group MCP stdio spans
   --format <type>       Export format: markdown | test (default: markdown)
 `);
 }
@@ -90,10 +102,11 @@ async function runServer(flags: CliFlags, seedDemo: boolean): Promise<void> {
   Studio UI   ->  http://${boundStudio.host}:${boundStudio.port}
   LLM Proxy   ->  http://${boundProxy.host}:${boundProxy.port}
 
-  Point your Agent SDKs at TraceFlight:
+  Point your Agent SDKs & MCP clients at TraceFlight:
     OPENAI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/v1
     ANTHROPIC_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/anthropic
     GEMINI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/gemini
+    MCP_HTTP_URL=http://${boundProxy.host}:${boundProxy.port}/mcp
 `);
 
   const shutdown = async () => {
@@ -120,6 +133,23 @@ async function main(): Promise<void> {
   if (flags.command === 'demo') {
     await runServer(flags, true);
     return;
+  }
+
+  if (flags.command === 'mcp') {
+    const cmdTokens = flags.passthroughArgs.length > 0 ? flags.passthroughArgs : flags.args;
+    const targetCmd = cmdTokens[0];
+    if (!targetCmd) {
+      console.error('Error: MCP server command required. Usage: traceflight mcp -- npx <mcp-server>');
+      process.exit(1);
+    }
+    const store = new TraceStore(flags.dataFile);
+    const interceptor = new McpStdioInterceptor(store, {
+      command: targetCmd,
+      args: cmdTokens.slice(1),
+      traceId: flags.traceId,
+    });
+    const exitCode = await interceptor.run();
+    process.exit(exitCode);
   }
 
   if (flags.command === 'stats') {

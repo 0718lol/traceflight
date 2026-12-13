@@ -1,6 +1,16 @@
-export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'unknown';
+export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'unknown';
 
 export type SpanStatus = 'ok' | 'error' | 'replayed';
+
+export type SpanKind = 'llm' | 'mcp_tool';
+
+export interface McpSpanMeta {
+  jsonRpcId?: string | number;
+  rpcMethod: string;
+  toolName?: string;
+  transport: 'http' | 'stdio';
+  isToolError?: boolean;
+}
 
 export interface CanonicalToolCall {
   id: string;
@@ -37,6 +47,7 @@ export interface Span {
   traceId: string;
   parentSpanId?: string;
   stepIndex: number;
+  spanKind?: SpanKind;
   provider: ProviderKind;
   model: string;
   endpoint: string;
@@ -56,6 +67,7 @@ export interface Span {
   requestHeaders: Record<string, string>;
   rawRequest: unknown;
   rawResponse: unknown;
+  mcpMeta?: McpSpanMeta;
   replayMeta?: {
     sourceSpanId: string;
     mode: 'live' | 'mock';
