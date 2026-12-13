@@ -1,8 +1,8 @@
 # RFC-001: TraceFlight Architecture & Engineering Trade-Offs
 
-- **Status**: Implemented (v0.1.0)
+- **Status**: Implemented (v2.0.0)
 - **Author**: TraceFlight Engineering
-- **Scope**: Streaming LLM Proxy, Canonical Trace IR, Anomaly Detection, Time-Travel Replay, Local Storage & Security Model
+- **Scope**: Streaming LLM Proxy, Active Runaway Circuit Breaker, SQLite WAL + FTS5 Engine, MCP Full-Duplex Interception, Real Time-Travel Replay & React/Tailwind Studio
 
 ---
 
@@ -56,17 +56,16 @@ To avoid coupling the Studio UI, Anomaly Detector, and Replay Engine to any sing
 
 ---
 
-## 4. Storage Engine Trade-Off: JSONL WAL vs. SQLite
+## 4. Storage & Analytics Engine: Built-in SQLite (`node:sqlite`) WAL + FTS5
 
-| Criterion | Native SQLite (`better-sqlite3`) | Node `node:sqlite` | Append-Only JSONL WAL + In-Memory Index (Chosen) |
+| Criterion | Native Addon (`better-sqlite3`) | In-Memory JSONL | Built-in `node:sqlite` WAL + FTS5 (v2.0 Chosen) |
 | :--- | :--- | :--- | :--- |
-| Zero native C++ build failures | Fails on mismatched Node ABI / Xcode | Built-in, but Node 22.5+ & emits `ExperimentalWarning` | Works on all Node >= 20, zero warnings |
-| Append write complexity | $O(\log N)$ B-tree | $O(\log N)$ B-tree | $O(1)$ sequential append |
-| Crash resilience | WAL mode | WAL mode | Partial trailing line safely ignored on boot |
-| Human debuggability & sharing | Binary file | Binary file | Plaintext `.jsonl` attachable to bug tickets |
-| Memory ceiling | Disk-backed | Disk-backed | Bounded by RAM (ideal for local dev < 50k spans) |
+| Zero C++ / `node-gyp` build failures | Fails on mismatched Node ABI / missing Xcode | Zero native deps | **Zero native deps** (built into Node >= 22.5) |
+| Cross-process concurrency (`run` + `mcp` + `start`) | WAL mode | Requires manual byte-offset tailing | **Native ACID SQLite WAL concurrent readers & writer** |
+| Full-text search across 100k+ prompts/errors | FTS5 | $O(N)$ linear string scan | **Sub-ms FTS5 `bm25()` + highlighted `snippet()`** |
+| Cost & TTFT analytics | SQL `GROUP BY` | Full JS array scan | **Native SQL `GROUP BY model, provider` aggregations** |
 
-**Migration path**: Because `TraceStore` exposes a minimal repository interface (`addSpan`, `getSpan`, `getTrace`, `listTraces`), swapping the backing engine to SQLite or ClickHouse/PostgreSQL for a team deployment requires zero changes to proxy, UI, or core engines.
+**Active Circuit Breaker (`src/core/circuit-breaker.ts`)**: Because trace spend (`SUM(cost_usd)`) and historical tool calls are indexed in SQLite, `TraceProxyServer` evaluates per-trace budget caps (`maxTraceCostUsd`) and JSON-key-normalized identical tool-loop limits (`maxIdenticalToolLoops`) **before** opening the upstream HTTP request, short-circuiting runaways with HTTP `429` and recording a `blocked` span.
 
 ---
 
