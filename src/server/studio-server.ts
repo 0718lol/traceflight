@@ -4,7 +4,12 @@ import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from '../core/exporter.js';
-import { executeTimeTravelReplay } from '../core/replay.js';
+import {
+  executeParallelModelCompare,
+  executeStreamingTimeTravelReplay,
+  executeTimeTravelReplay,
+  type CompareModelsRequest,
+} from '../core/replay.js';
 import { buildDemoSpans } from '../demo/seed-traces.js';
 import type { TraceStore } from '../storage/trace-store.js';
 import type { ReplayRequest, Span } from '../types/trace.js';
@@ -230,7 +235,14 @@ export class StudioServer {
 
     if (method === 'GET' && pathname === '/api/traces') {
       const q = parsedUrl.searchParams.get('q') ?? undefined;
-      this.sendJson(res, 200, { traces: this.store.listTraces(q) });
+      const limitParam = parsedUrl.searchParams.get('limit');
+      const offsetParam = parsedUrl.searchParams.get('offset');
+      const page = this.store.listTracesPaginated({
+        query: q,
+        limit: limitParam ? Number(limitParam) : 50,
+        offset: offsetParam ? Number(offsetParam) : 0,
+      });
+      this.sendJson(res, 200, page);
       return;
     }
 
@@ -278,6 +290,83 @@ export class StudioServer {
         const result = await executeTimeTravelReplay(source, body);
         this.store.addSpan(result.replayedSpan);
         this.sendJson(res, 200, { result });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/replay/stream') {
+      try {
+        const body = await readJsonBody<ReplayRequest>(req);
+        if (!body.sourceSpanId) {
+          this.sendJson(res, 400, { error: 'sourceSpanId is required' });
+          return;
+        }
+        const source = this.store.getSpan(body.sourceSpanId);
+        if (!source) {
+          this.sendJson(res, 404, { error: `Span not found: ${body.sourceSpanId}` });
+          return;
+        }
+        this.applySecurityHeaders(res);
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        const result = await executeStreamingTimeTravelReplay(source, body, {
+          onReasoning: (delta) => {
+            res.write(`event: reasoning\ndata: ${JSON.stringify({ delta })}\n\n`);
+          },
+          onText: (delta) => {
+            res.write(`event: delta\ndata: ${JSON.stringify({ delta })}\n\n`);
+          },
+        });
+        this.store.addSpan(result.replayedSpan);
+        res.write(`event: complete\ndata: ${JSON.stringify({ result })}\n\n`);
+        res.end();
+      } catch (err) {
+        if (!res.headersSent) {
+          this.sendJson(res, 400, { error: (err as Error).message });
+        } else {
+          res.write(`event: error\ndata: ${JSON.stringify({ error: (err as Error).message })}\n\n`);
+          res.end();
+        }
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/replay/compare') {
+      try {
+        const body = await readJsonBody<CompareModelsRequest>(req);
+        if (!body.sourceSpanId || !Array.isArray(body.models)) {
+          this.sendJson(res, 400, { error: 'sourceSpanId and models[] are required' });
+          return;
+        }
+        const source = this.store.getSpan(body.sourceSpanId);
+        if (!source) {
+          this.sendJson(res, 404, { error: `Span not found: ${body.sourceSpanId}` });
+          return;
+        }
+        const comparison = await executeParallelModelCompare(source, body);
+        for (const entry of comparison.entries) {
+          if (entry.ok && entry.result) {
+            this.store.addSpan(entry.result.replayedSpan);
+          }
+        }
+        this.sendJson(res, 200, { comparison });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/traces/compact') {
+      try {
+        const body = await readJsonBody<{ maxSpans?: number }>(req);
+        const keep = Math.max(10, Math.min(100_000, Number(body.maxSpans ?? 1000)));
+        const stats = this.store.compact(keep);
+        this.sendJson(res, 200, stats);
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
       }

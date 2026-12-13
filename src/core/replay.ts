@@ -9,12 +9,36 @@ import type {
 import { ensureUsage, parseProviderResponse } from './adapters.js';
 import { buildReplayDiff } from './diff.js';
 import { calculateCostUsd, estimateTokens } from './pricing.js';
+import { StreamResponseAccumulator } from './sse-parser.js';
 
 export interface ReplayOptions {
   defaultOpenAiBaseUrl?: string;
   defaultAnthropicBaseUrl?: string;
   defaultGeminiBaseUrl?: string;
   fetchImpl?: typeof fetch;
+}
+
+export interface StreamingReplayCallbacks {
+  onReasoning?: (delta: string) => void;
+  onText?: (delta: string) => void;
+}
+
+export interface CompareModelsRequest extends Omit<ReplayRequest, 'model'> {
+  models: string[];
+}
+
+export interface ModelCompareEntry {
+  model: string;
+  ok: boolean;
+  error?: string;
+  result?: ReplayResult;
+}
+
+export interface ModelCompareResult {
+  sourceSpanId: string;
+  entries: ModelCompareEntry[];
+  fastestModel?: string;
+  cheapestModel?: string;
 }
 
 function applyToolOutputMocks(
@@ -134,6 +158,7 @@ function buildProviderPayload(
   model: string,
   temperature: number | undefined,
   messages: CanonicalMessage[],
+  stream = false,
 ): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   if (source.provider === 'anthropic') {
     const sys = messages.find((m) => m.role === 'system')?.content;
@@ -155,7 +180,7 @@ function buildProviderPayload(
         ...(sys ? { system: sys } : {}),
         ...(temperature !== undefined ? { temperature } : {}),
         messages: conv,
-        stream: false,
+        stream,
       },
     };
   }
@@ -168,8 +193,9 @@ function buildProviderPayload(
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
       }));
+    const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     return {
-      url: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      url: `/v1beta/models/${encodeURIComponent(model)}:${action}`,
       headers: { 'content-type': 'application/json' },
       body: {
         ...(sys ? { systemInstruction: { parts: [{ text: sys }] } } : {}),
@@ -202,7 +228,8 @@ function buildProviderPayload(
       ...(passthroughResponseFormat !== undefined
         ? { response_format: passthroughResponseFormat }
         : {}),
-      stream: false,
+      stream,
+      ...(stream ? { stream_options: { include_usage: true } } : {}),
       messages: messages.map((m) => {
         const base: Record<string, unknown> = { role: m.role, content: m.content };
         if (m.name) base.name = m.name;
@@ -383,5 +410,270 @@ export async function executeTimeTravelReplay(
     originalSpan: sourceSpan,
     replayedSpan,
     diff: buildReplayDiff(sourceSpan, replayedSpan),
+  };
+}
+
+/**
+ * Streaming SSE Time-Travel Replay: streams real-time reasoning & output tokens
+ * from upstream (or deterministic chunked simulation in mock mode) while measuring
+ * exact TTFT and returning the full ReplayResult + diff upon completion.
+ */
+export async function executeStreamingTimeTravelReplay(
+  sourceSpan: Span,
+  req: ReplayRequest,
+  callbacks: StreamingReplayCallbacks = {},
+  options: ReplayOptions = {},
+): Promise<ReplayResult> {
+  const requestedMode = req.mode ?? (req.apiKey || req.upstreamUrl ? 'live' : 'mock');
+  if (requestedMode !== 'live') {
+    const result = await executeTimeTravelReplay(sourceSpan, { ...req, mode: 'mock' }, options);
+    const words = result.replayedSpan.outputText.split(/(\s+)/);
+    for (const part of words) {
+      if (part) callbacks.onText?.(part);
+    }
+    return result;
+  }
+
+  const model = req.model?.trim() || sourceSpan.requestedModel || sourceSpan.model;
+  const temperature = req.temperature ?? sourceSpan.temperature;
+  const baseMessages = req.messages ?? sourceSpan.messages;
+  const { messages: finalMessages, mutatedTools } = applyToolOutputMocks(
+    baseMessages,
+    req.mockToolOutputs,
+  );
+  const mutations = buildMutationsList(sourceSpan, req, mutatedTools, finalMessages);
+
+  const fetchFn = options.fetchImpl ?? fetch;
+  const payload = buildProviderPayload(sourceSpan, model, temperature, finalMessages, true);
+  const defaultOpenAiOrDeepSeek = model.toLowerCase().startsWith('deepseek')
+    ? (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com')
+    : (options.defaultOpenAiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com');
+
+  const baseUrl = (
+    req.upstreamUrl ??
+    (sourceSpan.provider === 'anthropic'
+      ? (options.defaultAnthropicBaseUrl ?? 'https://api.anthropic.com')
+      : sourceSpan.provider === 'gemini'
+        ? (options.defaultGeminiBaseUrl ?? 'https://generativelanguage.googleapis.com')
+        : defaultOpenAiOrDeepSeek)
+  ).replace(/\/$/, '');
+
+  const headers: Record<string, string> = { ...payload.headers };
+  if (req.apiKey) {
+    if (sourceSpan.provider === 'anthropic') headers['x-api-key'] = req.apiKey;
+    else if (sourceSpan.provider === 'gemini') headers['x-goog-api-key'] = req.apiKey;
+    else headers['authorization'] = `Bearer ${req.apiKey}`;
+  }
+
+  const startedAt = Date.now();
+  const response = await fetchFn(`${baseUrl}${payload.url}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload.body),
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok || !contentType.toLowerCase().includes('text/event-stream') || !response.body) {
+    // Graceful fallback for error payloads or non-SSE responses
+    const endedAt = Date.now();
+    const rawText = await response.text();
+    let jsonBody: unknown = rawText;
+    try {
+      jsonBody = JSON.parse(rawText);
+    } catch {
+      // keep raw
+    }
+    const parsed = parseProviderResponse(sourceSpan.provider, jsonBody, response.status);
+    if (parsed.reasoningText) callbacks.onReasoning?.(parsed.reasoningText);
+    if (parsed.outputText) callbacks.onText?.(parsed.outputText);
+    const usage = ensureUsage(parsed.usage, finalMessages, parsed.outputText, parsed.toolCalls);
+    const latencyMs = Math.max(1, endedAt - startedAt);
+    const replayedSpan: Span = {
+      id: `replay_${randomUUID().slice(0, 10)}`,
+      traceId: sourceSpan.traceId,
+      parentSpanId: sourceSpan.id,
+      stepIndex: sourceSpan.stepIndex,
+      provider: sourceSpan.provider,
+      model: parsed.model ?? model,
+      requestedModel: model,
+      endpoint: payload.url,
+      method: 'POST',
+      statusCode: response.status,
+      status: response.status >= 400 ? 'error' : 'replayed',
+      stream: false,
+      startedAt,
+      endedAt,
+      temperature,
+      maxTokens: sourceSpan.maxTokens,
+      messages: finalMessages,
+      reasoningText: parsed.reasoningText,
+      outputText: parsed.outputText,
+      toolCalls: parsed.toolCalls,
+      errorMessage: parsed.errorMessage,
+      metrics: {
+        latencyMs,
+        ttftMs: null,
+        tokensPerSec:
+          usage.completionTokens > 0
+            ? Number((usage.completionTokens / (latencyMs / 1000)).toFixed(1))
+            : null,
+        costUsd: calculateCostUsd(parsed.model ?? model, usage),
+        usage,
+      },
+      requestHeaders: { 'content-type': 'application/json' },
+      rawRequest: payload.body,
+      rawResponse: jsonBody,
+      replayMeta: { sourceSpanId: sourceSpan.id, mode: 'live', mutations },
+    };
+    return {
+      originalSpan: sourceSpan,
+      replayedSpan,
+      diff: buildReplayDiff(sourceSpan, replayedSpan),
+    };
+  }
+
+  const accumulator = new StreamResponseAccumulator(sourceSpan.provider);
+  const decoder = new TextDecoder('utf-8');
+  let emittedTextLen = 0;
+  let emittedReasoningLen = 0;
+
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunkText = decoder.decode(value, { stream: true });
+      accumulator.ingestChunk(chunkText, Date.now());
+
+      // Emit incremental reasoning & text deltas non-destructively for live Studio streaming
+      const snapshot = accumulator.peek();
+      if (snapshot.reasoningText.length > emittedReasoningLen) {
+        callbacks.onReasoning?.(snapshot.reasoningText.slice(emittedReasoningLen));
+        emittedReasoningLen = snapshot.reasoningText.length;
+      }
+      if (snapshot.outputText.length > emittedTextLen) {
+        callbacks.onText?.(snapshot.outputText.slice(emittedTextLen));
+        emittedTextLen = snapshot.outputText.length;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const tail = decoder.decode();
+  if (tail) accumulator.ingestChunk(tail, Date.now());
+
+  const endedAt = Date.now();
+  const finalStream = accumulator.finalize(endedAt);
+  const finalModel = finalStream.model ?? model;
+  const latencyMs = Math.max(1, endedAt - startedAt);
+  const ttftMs =
+    finalStream.firstTokenAtMs !== null
+      ? Math.max(1, finalStream.firstTokenAtMs - startedAt)
+      : null;
+  const usage = ensureUsage(
+    finalStream.usage,
+    finalMessages,
+    `${finalStream.reasoningText ?? ''}${finalStream.outputText}`,
+    finalStream.toolCalls,
+  );
+
+  const replayedSpan: Span = {
+    id: `replay_${randomUUID().slice(0, 10)}`,
+    traceId: sourceSpan.traceId,
+    parentSpanId: sourceSpan.id,
+    stepIndex: sourceSpan.stepIndex,
+    provider: sourceSpan.provider,
+    model: finalModel,
+    requestedModel: model,
+    endpoint: payload.url,
+    method: 'POST',
+    statusCode: response.status,
+    status: 'replayed',
+    stream: true,
+    startedAt,
+    endedAt,
+    temperature,
+    maxTokens: sourceSpan.maxTokens,
+    messages: finalMessages,
+    reasoningText: finalStream.reasoningText,
+    outputText: finalStream.outputText,
+    toolCalls: finalStream.toolCalls,
+    metrics: {
+      latencyMs,
+      ttftMs,
+      tokensPerSec:
+        usage.completionTokens > 0
+          ? Number((usage.completionTokens / (latencyMs / 1000)).toFixed(1))
+          : null,
+      costUsd: calculateCostUsd(finalModel, usage),
+      usage,
+    },
+    requestHeaders: { 'content-type': 'application/json' },
+    rawRequest: payload.body,
+    rawResponse: { streamed: true, chunkSampleCount: finalStream.rawChunks.length },
+    replayMeta: { sourceSpanId: sourceSpan.id, mode: 'live', mutations },
+  };
+
+  return {
+    originalSpan: sourceSpan,
+    replayedSpan,
+    diff: buildReplayDiff(sourceSpan, replayedSpan),
+  };
+}
+
+/**
+ * Parallel Multi-Model A/B Replay Arena: replays the exact same captured Agent step
+ * concurrently across up to 5 candidate models and ranks them by latency and USD cost.
+ */
+export async function executeParallelModelCompare(
+  sourceSpan: Span,
+  req: CompareModelsRequest,
+  options: ReplayOptions = {},
+): Promise<ModelCompareResult> {
+  const uniqueModels = [...new Set(req.models.map((m) => m.trim()).filter(Boolean))].slice(0, 5);
+  if (uniqueModels.length === 0) {
+    throw new Error('At least one candidate model is required for A/B comparison');
+  }
+
+  const settled = await Promise.allSettled(
+    uniqueModels.map((model) =>
+      executeTimeTravelReplay(sourceSpan, { ...req, model }, options),
+    ),
+  );
+
+  const entries: ModelCompareEntry[] = settled.map((item, idx) => {
+    const model = uniqueModels[idx]!;
+    if (item.status === 'fulfilled') {
+      return { model, ok: true, result: item.value };
+    }
+    return {
+      model,
+      ok: false,
+      error: item.reason instanceof Error ? item.reason.message : String(item.reason),
+    };
+  });
+
+  const successful = entries.filter((e) => e.ok && e.result);
+  const fastest = successful.reduce<ModelCompareEntry | undefined>(
+    (best, cur) =>
+      !best || cur.result!.replayedSpan.metrics.latencyMs < best.result!.replayedSpan.metrics.latencyMs
+        ? cur
+        : best,
+    undefined,
+  );
+  const cheapest = successful.reduce<ModelCompareEntry | undefined>(
+    (best, cur) =>
+      !best || cur.result!.replayedSpan.metrics.costUsd < best.result!.replayedSpan.metrics.costUsd
+        ? cur
+        : best,
+    undefined,
+  );
+
+  return {
+    sourceSpanId: sourceSpan.id,
+    entries,
+    fastestModel: fastest?.model,
+    cheapestModel: cheapest?.model,
   };
 }

@@ -7,6 +7,7 @@ const state = {
   selectedSpanId: null,
   activeTab: 'inspect',
   lastReplayResult: null,
+  lastCompareResult: null,
   exportFormat: 'markdown',
   exportContent: '',
   searchQuery: '',
@@ -633,6 +634,48 @@ function renderReplayTab() {
     },
   });
 
+  const compareBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    textContent: 'A/B Compare 4 Models',
+    onClick: async () => {
+      compareBtn.disabled = true;
+      statusLine.textContent = 'Running parallel A/B replay across 4 models...';
+      try {
+        const mutatedMessages = span.messages.map((m) => ({ ...m }));
+        const sysIdx = mutatedMessages.findIndex((m) => m.role === 'system');
+        if (sysTextarea.value.trim()) {
+          if (sysIdx >= 0) mutatedMessages[sysIdx].content = sysTextarea.value;
+          else mutatedMessages.unshift({ role: 'system', content: sysTextarea.value });
+        }
+        const mockToolOutputs = {};
+        if (lastTool && toolMockTextarea.value !== lastTool.content) {
+          const key = lastTool.toolCallId || lastTool.name;
+          if (key) mockToolOutputs[key] = toolMockTextarea.value;
+        }
+        const res = await fetchJson('/api/replay/compare', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            sourceSpanId: span.id,
+            mode: modeSelect.value,
+            models: ['gpt-4o', 'gpt-4.1-mini', 'deepseek-chat', 'gemini-2.5-flash'],
+            messages: mutatedMessages,
+            mockToolOutputs,
+            apiKey: apiKeyInput.value.trim() || undefined,
+          }),
+        });
+        state.lastCompareResult = res.comparison;
+        statusLine.textContent = `A/B Arena complete — Fastest: ${res.comparison.fastestModel}, Cheapest: ${res.comparison.cheapestModel}`;
+        await selectTrace(state.selectedTraceId, true);
+      } catch (err) {
+        statusLine.textContent = `Compare failed: ${err.message}`;
+      } finally {
+        compareBtn.disabled = false;
+      }
+    },
+  });
+
   root.appendChild(
     el('div', { className: 'card' }, [
       el('h3', { className: 'card-title', textContent: `Time-Travel From Step ${span.stepIndex}` }),
@@ -659,11 +702,55 @@ function renderReplayTab() {
         : null,
       el('div', { className: 'badge-row', style: 'margin-top:10px; gap:8px' }, [
         runBtn,
+        compareBtn,
         quickFixBtn,
       ]),
       statusLine,
     ]),
   );
+
+  // Render Parallel A/B Model Arena Results
+  if (state.lastCompareResult && state.lastCompareResult.sourceSpanId === span.id) {
+    const cmp = state.lastCompareResult;
+    const rows = cmp.entries.map((entry) => {
+      const sp = entry.result?.replayedSpan;
+      const badges = [];
+      if (entry.model === cmp.fastestModel) {
+        badges.push(el('span', { className: 'badge badge-ok', textContent: 'Fastest' }));
+      }
+      if (entry.model === cmp.cheapestModel) {
+        badges.push(el('span', { className: 'badge badge-replay', textContent: 'Cheapest' }));
+      }
+      return el('div', { className: 'msg-block' }, [
+        el('div', { className: 'span-row-head' }, [
+          el('div', { className: 'span-row-left' }, [
+            el('strong', { className: 'mono', textContent: entry.model }),
+            ...badges,
+          ]),
+          sp
+            ? el('span', {
+                className: 'mono muted',
+                textContent: `${fmtMs(sp.metrics.latencyMs)} · ${sp.metrics.usage.totalTokens} tok · ${fmtUsd(sp.metrics.costUsd)}`,
+              })
+            : el('span', { className: 'badge badge-critical', textContent: entry.error || 'failed' }),
+        ]),
+        sp
+          ? el('pre', {
+              className: 'pre-box',
+              style: 'margin-top:6px',
+              textContent: sp.outputText.slice(0, 200),
+            })
+          : null,
+      ]);
+    });
+
+    root.appendChild(
+      el('div', { className: 'card' }, [
+        el('h3', { className: 'card-title', textContent: 'Parallel Multi-Model A/B Arena' }),
+        ...rows,
+      ]),
+    );
+  }
 
   // Render Side-by-Side Diff Result
   if (state.lastReplayResult) {

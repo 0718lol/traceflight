@@ -126,6 +126,10 @@ traceflight export <traceId> [--format markdown|test]
 ## Engineering Highlights
 
 - **Zero Runtime Dependencies**: Built entirely on Node.js standard modules (`node:http`, `node:https`, `node:crypto`, `node:string_decoder`, `node:test`) with strict TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`).
+- **Systems & Multi-Model Eval Engine (v0.4)**:
+  - **Cross-Process Byte-Offset WAL Tailing**: `traceflight start` watches `.traceflight/traces.jsonl` incrementally (`fs.watch` + byte-offset `readSync`), so external `traceflight mcp -- <cmd>` stdio wrappers running in separate terminals stream live into the Studio UI with zero IPC sockets or brokers.
+  - **Crash-Safe Atomic WAL Compaction & Pagination**: Compacts WAL files via write-to-temp + POSIX `renameSync` (`POST /api/traces/compact`) and serves paginated queries (`GET /api/traces?limit=50&offset=0`).
+  - **Streaming SSE Replay & Parallel A/B Model Arena**: Replays steps over live SSE (`POST /api/replay/stream`) with real reasoning/text deltas & TTFT measurement, and runs up to 5 candidate models concurrently (`POST /api/replay/compare`, `Promise.allSettled`) ranked by **Fastest** and **Cheapest**.
 - **Production Stream Hardening (v0.3)**:
   - **Client-Abort Upstream Cancellation**: Detects premature client disconnects (`res.on('close')` before `writableEnded`), immediately destroys the upstream socket to prevent runaway LLM billing & socket leaks, and records partial `aborted` (HTTP `499`) spans.
   - **Explicit Node.js Backpressure**: Pauses `upstreamRes` when `res.write(chunk)` returns `false` and resumes on `drain`, preventing OOM under slow downstream consumers.

@@ -121,6 +121,14 @@ export class StreamResponseAccumulator {
     }
   }
 
+  /** Non-destructive snapshot of accumulated reasoning & text so far (does not flush SSE buffer). */
+  peek(): { reasoningText: string; outputText: string } {
+    return {
+      reasoningText: this.reasoningParts.join(''),
+      outputText: this.outputParts.join(''),
+    };
+  }
+
   finalize(nowMs: number = Date.now()): StreamAccumulatorResult {
     for (const ev of this.parser.flush()) {
       this.handleEvent(ev, nowMs);

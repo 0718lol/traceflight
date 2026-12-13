@@ -84,6 +84,9 @@ async function runServer(flags: CliFlags, seedDemo: boolean): Promise<void> {
     for (const span of buildDemoSpans()) {
       store.addSpan(span);
     }
+  } else {
+    // Live cross-process WAL tailing: external `traceflight mcp` processes stream straight into Studio UI
+    store.startWatching();
   }
 
   const proxy = new TraceProxyServer(store, { host: flags.host, port: flags.proxyPort });
@@ -97,19 +100,21 @@ async function runServer(flags: CliFlags, seedDemo: boolean): Promise<void> {
   const boundStudio = await studio.start();
 
   console.log(`
-  TraceFlight Flight Recorder is live${seedDemo ? ' (DEMO MODE — 3 realistic traces pre-loaded)' : ''}
+  TraceFlight Flight Recorder is live${seedDemo ? ' (DEMO MODE — 4 realistic traces pre-loaded)' : ''}
 
   Studio UI   ->  http://${boundStudio.host}:${boundStudio.port}
   LLM Proxy   ->  http://${boundProxy.host}:${boundProxy.port}
 
   Point your Agent SDKs & MCP clients at TraceFlight:
     OPENAI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/v1
+    DEEPSEEK_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/deepseek/v1
     ANTHROPIC_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/anthropic
     GEMINI_BASE_URL=http://${boundProxy.host}:${boundProxy.port}/gemini
     MCP_HTTP_URL=http://${boundProxy.host}:${boundProxy.port}/mcp
 `);
 
   const shutdown = async () => {
+    store.stopWatching();
     await Promise.all([proxy.stop(), studio.stop()]);
     process.exit(0);
   };

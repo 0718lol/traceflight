@@ -476,6 +476,33 @@ export function createStaticPlaygroundApi() {
         return { trace };
       }
 
+      if (method === 'POST' && path === '/api/replay/compare') {
+        const body = JSON.parse(options.body || '{}');
+        const models = Array.isArray(body.models) ? body.models : ['gpt-4o', 'gpt-4.1-mini', 'deepseek-chat', 'gemini-2.5-flash'];
+        const entries = [];
+        for (const model of models) {
+          const single = await this.request('/api/replay', {
+            method: 'POST',
+            body: JSON.stringify({ ...body, model }),
+          });
+          entries.push({ model, ok: true, result: single.result });
+        }
+        const fastest = entries.reduce((a, b) =>
+          b.result.replayedSpan.metrics.latencyMs < a.result.replayedSpan.metrics.latencyMs ? b : a,
+        );
+        const cheapest = entries.reduce((a, b) =>
+          b.result.replayedSpan.metrics.costUsd < a.result.replayedSpan.metrics.costUsd ? b : a,
+        );
+        return {
+          comparison: {
+            sourceSpanId: body.sourceSpanId,
+            entries,
+            fastestModel: fastest.model,
+            cheapestModel: cheapest.model,
+          },
+        };
+      }
+
       if (method === 'POST' && path === '/api/replay') {
         const body = JSON.parse(options.body || '{}');
         const hit = findSpan(body.sourceSpanId);
