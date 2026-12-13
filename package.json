@@ -1,6 +1,6 @@
 {
   "name": "traceflight",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first AI Agent Flight Recorder, Streaming LLM Proxy & Time-Travel Debugger",
   "type": "module",
   "license": "MIT",

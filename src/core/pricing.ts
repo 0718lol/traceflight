@@ -31,6 +31,7 @@ const MODEL_PRICING: ReadonlyArray<readonly [prefix: string, price: ModelPrice]>
   ['gemini-2.0-flash', { inputPerMillion: 0.1, outputPerMillion: 0.4, cachedInputPerMillion: 0.025 }],
   ['deepseek-reasoner', { inputPerMillion: 0.55, outputPerMillion: 2.19, cachedInputPerMillion: 0.14 }],
   ['deepseek-chat', { inputPerMillion: 0.27, outputPerMillion: 1.1, cachedInputPerMillion: 0.07 }],
+  ['deepseek-flash', { inputPerMillion: 0.27, outputPerMillion: 1.1, cachedInputPerMillion: 0.07 }],
 ];
 
 const DEFAULT_FALLBACK_PRICE: ModelPrice = {

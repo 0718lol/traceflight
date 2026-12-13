@@ -5,6 +5,7 @@ import type {
   TokenUsage,
 } from '../types/trace.js';
 import { estimateTokens } from './pricing.js';
+import { truncateBinaryPayload } from './redactor.js';
 
 export interface ParsedRequest {
   provider: ProviderKind;
@@ -17,6 +18,7 @@ export interface ParsedRequest {
 
 export interface ParsedResponse {
   model?: string;
+  reasoningText?: string;
   outputText: string;
   toolCalls: CanonicalToolCall[];
   usage?: TokenUsage;
@@ -47,28 +49,32 @@ export function detectProvider(pathname: string, headers: Record<string, string>
 }
 
 function stringifyContent(content: unknown): string {
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') return truncateBinaryPayload(content);
   if (Array.isArray(content)) {
     return content
       .map((part) => {
-        if (typeof part === 'string') return part;
+        if (typeof part === 'string') return truncateBinaryPayload(part);
         if (part && typeof part === 'object') {
           const obj = part as Record<string, unknown>;
-          if (typeof obj.text === 'string') return obj.text;
+          if (typeof obj.text === 'string') return truncateBinaryPayload(obj.text);
+          if (obj.type === 'image_url') {
+            const img = obj.image_url as Record<string, unknown> | undefined;
+            return `[image_url] ${truncateBinaryPayload(String(img?.url ?? ''))}`;
+          }
           if (obj.type === 'tool_result') {
             return `[tool_result:${String(obj.tool_use_id ?? '')}] ${stringifyContent(obj.content)}`;
           }
           if (obj.type === 'tool_use') {
             return `[tool_use:${String(obj.name ?? '')}] ${JSON.stringify(obj.input ?? {})}`;
           }
-          return JSON.stringify(obj);
+          return truncateBinaryPayload(JSON.stringify(obj));
         }
         return String(part);
       })
       .join('\n');
   }
   if (content === null || content === undefined) return '';
-  return JSON.stringify(content);
+  return truncateBinaryPayload(JSON.stringify(content));
 }
 
 export function parseProviderRequest(
@@ -247,10 +253,13 @@ export function parseProviderResponse(
 
   if (provider === 'anthropic') {
     const textParts: string[] = [];
+    const thinkingParts: string[] = [];
     const toolCalls: CanonicalToolCall[] = [];
     if (Array.isArray(obj.content)) {
       for (const block of obj.content as Array<Record<string, unknown>>) {
-        if (block.type === 'text' && typeof block.text === 'string') {
+        if (block.type === 'thinking' && typeof block.thinking === 'string') {
+          thinkingParts.push(block.thinking);
+        } else if (block.type === 'text' && typeof block.text === 'string') {
           textParts.push(block.text);
         } else if (block.type === 'tool_use') {
           toolCalls.push({
@@ -278,6 +287,7 @@ export function parseProviderResponse(
 
     return {
       model: typeof obj.model === 'string' ? obj.model : undefined,
+      reasoningText: thinkingParts.length > 0 ? thinkingParts.join('\n') : undefined,
       outputText: textParts.join('\n'),
       toolCalls,
       usage,
@@ -332,10 +342,14 @@ export function parseProviderResponse(
     };
   }
 
-  // OpenAI-compatible
+  // OpenAI-compatible (including DeepSeek reasoning_content & prompt_cache_hit_tokens)
   const choices = Array.isArray(obj.choices) ? obj.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
   const msg = first?.message as Record<string, unknown> | undefined;
+  const reasoningText =
+    typeof msg?.reasoning_content === 'string' && msg.reasoning_content
+      ? msg.reasoning_content
+      : undefined;
   const outputText = stringifyContent(msg?.content ?? obj.output_text ?? '');
   const toolCalls: CanonicalToolCall[] = [];
 
@@ -364,12 +378,15 @@ export function parseProviderResponse(
           cachedTokens:
             typeof promptDetails?.cached_tokens === 'number'
               ? promptDetails.cached_tokens
-              : undefined,
+              : typeof u.prompt_cache_hit_tokens === 'number'
+                ? u.prompt_cache_hit_tokens
+                : undefined,
         }
       : undefined;
 
   return {
     model: typeof obj.model === 'string' ? obj.model : undefined,
+    reasoningText,
     outputText,
     toolCalls,
     usage,

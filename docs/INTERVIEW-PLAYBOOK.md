@@ -92,6 +92,8 @@
 - **异步采集与存储分层**：Kafka 削峰 -> ClickHouse 存高频聚合指标与 Trace 索引（支持毫秒级按模型/成本/异常筛选）+ 对象存储（S3/OSS Parquet）存冷数据大报文；
 - **评测闭环**：把 Studio 导出的回归测试直接接入 GitHub Actions / CI，在每次 Prompt 或模型升级 PR 时自动跑回归评测，防线上退化。
 
-### Q10：这个项目里你最自豪的一个工程决策是什么？
-**高分答法**：
-- 可以重点讲**“零运行时依赖 + 5 秒离线 Demo 闭环”**：任何面试官或开源用户执行 `npm run demo`，不需要配任何 API Key、不需要装 Docker/数据库，5 秒内就能亲眼看到真实死循环 Agent 的定位、一键插入修复 Prompt、离线 Time-Travel Replay 对比 Diff、以及导出脱敏回归测试。这极大降低了开源传播和团队落地的门槛。
+### Q10：你拿这个项目跑真实线上大模型时，踩过最真实、最出乎意料的坑是什么？（大厂最爱问的“真伪鉴别题”）
+**高分答法（3 个真实排查出来的线上级深坑）**：
+1. **RFC 9112 逐跳头冲突坑**：当客户端以 `Transfer-Encoding: chunked` 发 POST 给代理、代理读取完 Body 后补上 `Content-Length` 转发给上游，如果没把 `transfer-encoding` 从透传头里剥离，严格 HTTP 解析器（Node 24 / Nginx / Envoy）会判定为 HTTP 请求走私风险直接拒掉连接。修复方案是显式维护 RFC 9110/9112 Hop-by-Hop 剥离集。
+2. **模型请求名与响应别名漂移坑（真实 DeepSeek API 实战抓出）**：实测发往 DeepSeek `model: "deepseek-chat"` 的流式请求，上游响应体里返回的是内部别名 `model: "deepseek-flash"`；直接拿响应里的 `span.model` 做 Live Time-Travel Replay 会被上游网关拒绝。最终在 Canonical Span 中拆分 `requestedModel`（用于重放）与 `model`（用于计费/观测），彻底根治。
+3. **客户端中止连接与背压坑**：不能监听 `req.on('close')`（Node 16+ 读完请求体就触发），必须监听 `res.on('close') && !res.writableEnded` 立刻 `upstreamReq.destroy()` 防继续扣费并落盘 `499 aborted` 残缺 Span；同时在 `res.write(chunk)` 返回 `false` 时 `upstreamRes.pause()` 等 `drain` 恢复，防止慢客户端打爆代理内存。

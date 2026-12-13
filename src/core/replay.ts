@@ -179,7 +179,17 @@ function buildProviderPayload(
     };
   }
 
-  // OpenAI-compatible
+  // OpenAI-compatible (preserving original tools / tool_choice / response_format schemas)
+  const rawReqObj =
+    source.rawRequest && typeof source.rawRequest === 'object'
+      ? (source.rawRequest as Record<string, unknown>)
+      : {};
+  const passthroughTools = Array.isArray(rawReqObj.tools) ? rawReqObj.tools : undefined;
+  const passthroughToolChoice =
+    rawReqObj.tool_choice !== undefined ? rawReqObj.tool_choice : undefined;
+  const passthroughResponseFormat =
+    rawReqObj.response_format !== undefined ? rawReqObj.response_format : undefined;
+
   return {
     url: '/v1/chat/completions',
     headers: { 'content-type': 'application/json' },
@@ -187,6 +197,11 @@ function buildProviderPayload(
       model,
       ...(temperature !== undefined ? { temperature } : {}),
       ...(source.maxTokens !== undefined ? { max_tokens: source.maxTokens } : {}),
+      ...(passthroughTools ? { tools: passthroughTools } : {}),
+      ...(passthroughToolChoice !== undefined ? { tool_choice: passthroughToolChoice } : {}),
+      ...(passthroughResponseFormat !== undefined
+        ? { response_format: passthroughResponseFormat }
+        : {}),
       stream: false,
       messages: messages.map((m) => {
         const base: Record<string, unknown> = { role: m.role, content: m.content };
@@ -210,7 +225,7 @@ export async function executeTimeTravelReplay(
   req: ReplayRequest,
   options: ReplayOptions = {},
 ): Promise<ReplayResult> {
-  const model = req.model?.trim() || sourceSpan.model;
+  const model = req.model?.trim() || sourceSpan.requestedModel || sourceSpan.model;
   const temperature = req.temperature ?? sourceSpan.temperature;
   const baseMessages = req.messages ?? sourceSpan.messages;
   const { messages: finalMessages, mutatedTools } = applyToolOutputMocks(
@@ -228,13 +243,17 @@ export async function executeTimeTravelReplay(
     const fetchFn = options.fetchImpl ?? fetch;
     const payload = buildProviderPayload(sourceSpan, model, temperature, finalMessages);
 
+    const defaultOpenAiOrDeepSeek = model.toLowerCase().startsWith('deepseek')
+      ? (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com')
+      : (options.defaultOpenAiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com');
+
     const baseUrl = (
       req.upstreamUrl ??
       (sourceSpan.provider === 'anthropic'
         ? (options.defaultAnthropicBaseUrl ?? 'https://api.anthropic.com')
         : sourceSpan.provider === 'gemini'
           ? (options.defaultGeminiBaseUrl ?? 'https://generativelanguage.googleapis.com')
-          : (options.defaultOpenAiBaseUrl ?? 'https://api.openai.com'))
+          : defaultOpenAiOrDeepSeek)
     ).replace(/\/$/, '');
 
     const headers: Record<string, string> = { ...payload.headers };
@@ -284,6 +303,7 @@ export async function executeTimeTravelReplay(
       temperature,
       maxTokens: sourceSpan.maxTokens,
       messages: finalMessages,
+      reasoningText: parsed.reasoningText,
       outputText: parsed.outputText,
       toolCalls: parsed.toolCalls,
       errorMessage: parsed.errorMessage,

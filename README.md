@@ -76,7 +76,10 @@ Point your existing SDKs at the local proxy (zero code changes required):
 # OpenAI / OpenAI-compatible SDKs
 export OPENAI_BASE_URL="http://127.0.0.1:4318/v1"
 
-# Anthropic SDK
+# DeepSeek API (supports deepseek-chat, deepseek-reasoner reasoning_content & prompt_cache_hit_tokens)
+export OPENAI_BASE_URL="http://127.0.0.1:4318/deepseek/v1"
+
+# Anthropic SDK (supports Extended Thinking thinking_delta)
 export ANTHROPIC_BASE_URL="http://127.0.0.1:4318/anthropic"
 
 # Gemini REST / SDK
@@ -123,8 +126,12 @@ traceflight export <traceId> [--format markdown|test]
 ## Engineering Highlights
 
 - **Zero Runtime Dependencies**: Built entirely on Node.js standard modules (`node:http`, `node:https`, `node:crypto`, `node:string_decoder`, `node:test`) with strict TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`).
-- **Chunk-Safe SSE & Multi-Byte UTF-8 Streaming**: Uses `StringDecoder('utf8')` and an incremental CRLF/LF SSE state machine to safely reassemble fragmented `tool_calls` deltas without corrupting CJK/emoji characters across TCP packets.
-- **Bounded Diff & Memory Safeguards**: LCS line diff with worst-case DP cell caps and 10 MiB proxy payload guards prevent OOM DoS.
+- **Production Stream Hardening (v0.3)**:
+  - **Client-Abort Upstream Cancellation**: Detects premature client disconnects (`res.on('close')` before `writableEnded`), immediately destroys the upstream socket to prevent runaway LLM billing & socket leaks, and records partial `aborted` (HTTP `499`) spans.
+  - **Explicit Node.js Backpressure**: Pauses `upstreamRes` when `res.write(chunk)` returns `false` and resumes on `drain`, preventing OOM under slow downstream consumers.
+  - **RFC 9112 Hop-by-Hop Header Hygiene**: Strips `Transfer-Encoding` and hop-by-hop headers before attaching `Content-Length` to prevent strict HTTP parser rejections.
+  - **Reasoning & Responses API Support**: Captures DeepSeek `reasoning_content` + `prompt_cache_hit_tokens`, Anthropic `thinking_delta`, OpenAI Responses API deltas, and tracks `requestedModel` separately from provider response aliases (`deepseek-chat` vs `deepseek-flash`) so Live Time-Travel Replay never fails on aliased snapshots.
+  - **Multimodal Base64 Storage Guard**: Forwards raw image/audio bytes untouched upstream while persisting deterministic SHA-256 truncation markers (`[TRUNCATED_BINARY ...]`) to the local JSONL WAL.
 - **Hardened Local Studio Security**: Per-request cryptographic CSP nonces, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, Fetch Metadata CSRF checks on `POST` routes, and zero `innerHTML` DOM sinks.
 
 ---

@@ -16,7 +16,7 @@ import {
   parseMcpResponse,
 } from '../core/mcp-parser.js';
 import { calculateCostUsd } from '../core/pricing.js';
-import { redactHeaders } from '../core/redactor.js';
+import { redactHeaders, sanitizeForStorage } from '../core/redactor.js';
 import { StreamResponseAccumulator } from '../core/sse-parser.js';
 import type { TraceStore } from '../storage/trace-store.js';
 import type { CanonicalMessage, ProviderKind, Span } from '../types/trace.js';
@@ -25,6 +25,7 @@ export interface ProxyServerOptions {
   host?: string;
   port?: number;
   openaiUpstream?: string;
+  deepseekUpstream?: string;
   anthropicUpstream?: string;
   geminiUpstream?: string;
   mcpUpstream?: string;
@@ -67,6 +68,11 @@ function resolveUpstream(
     process.env.OPENAI_BASE_URL ??
     'https://api.openai.com'
   ).replace(/\/$/, '');
+  const deepseekBase = (
+    options.deepseekUpstream ??
+    process.env.DEEPSEEK_BASE_URL ??
+    'https://api.deepseek.com'
+  ).replace(/\/$/, '');
   const anthropicBase = (
     options.anthropicUpstream ??
     process.env.ANTHROPIC_BASE_URL ??
@@ -91,6 +97,10 @@ function resolveUpstream(
     resolvedProvider = 'mcp';
     base = mcpBase;
     forwardPath = pathname === '/mcp' ? '/mcp' : pathname.slice('/mcp'.length) || '/';
+  } else if (pathname.startsWith('/deepseek/')) {
+    resolvedProvider = 'openai';
+    base = deepseekBase;
+    forwardPath = pathname.slice('/deepseek'.length);
   } else if (pathname.startsWith('/anthropic/')) {
     base = anthropicBase;
     forwardPath = pathname.slice('/anthropic'.length);
@@ -158,10 +168,12 @@ export class TraceProxyServer {
 
   async stop(): Promise<void> {
     if (!this.server) return;
-    await new Promise<void>((resolve, reject) => {
-      this.server!.close((err) => (err ? reject(err) : resolve()));
-    });
+    const srv = this.server;
     this.server = undefined;
+    srv.closeAllConnections?.();
+    await new Promise<void>((resolve, reject) => {
+      srv.close((err) => (err ? reject(err) : resolve()));
+    });
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -208,18 +220,27 @@ export class TraceProxyServer {
             ? 'trace_mcp_http_default'
             : deriveAutoTraceId(parsedReq.provider, parsedReq.messages);
 
-    // Strip hop-by-hop & internal headers before forwarding upstream
+    // Strip RFC 9110/9112 hop-by-hop & internal headers before forwarding upstream
+    // (prevents Transfer-Encoding + Content-Length conflicts rejected by strict HTTP parsers)
+    const HOP_BY_HOP = new Set([
+      'host',
+      'connection',
+      'keep-alive',
+      'proxy-authenticate',
+      'proxy-authorization',
+      'proxy-connection',
+      'te',
+      'trailer',
+      'transfer-encoding',
+      'upgrade',
+      'content-length',
+      'accept-encoding',
+    ]);
     const forwardHeaders: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
       const lower = k.toLowerCase();
-      if (
-        lower === 'host' ||
-        lower === 'connection' ||
-        lower === 'content-length' ||
-        lower === 'accept-encoding' ||
-        lower.startsWith('x-traceflight-')
-      ) {
+      if (HOP_BY_HOP.has(lower) || lower.startsWith('x-traceflight-')) {
         continue;
       }
       forwardHeaders[lower] = v;
@@ -229,6 +250,53 @@ export class TraceProxyServer {
     if (rawBodyBuf.length > 0) {
       forwardHeaders['content-length'] = String(rawBodyBuf.length);
     }
+
+    let spanRecorded = false;
+    let clientAborted = false;
+    let backpressureEvents = 0;
+    let onAbortActiveStream: (() => void) | null = null;
+
+    // Single unified client-abort listener covering both pre-header and mid-stream disconnects
+    res.on('close', () => {
+      if (res.writableEnded || spanRecorded) return;
+      clientAborted = true;
+      if (onAbortActiveStream) {
+        onAbortActiveStream();
+        return;
+      }
+      upstreamReq.destroy();
+      spanRecorded = true;
+      const endedAt = Date.now();
+      const usage = ensureUsage(undefined, parsedReq.messages, '', []);
+      this.store.addSpan({
+        id: `span_${randomUUID().slice(0, 10)}`,
+        traceId,
+        stepIndex: this.store.nextStepIndex(traceId),
+        provider: parsedReq.provider,
+        model: parsedReq.model,
+        endpoint: req.url ?? '/',
+        method: req.method ?? 'POST',
+        statusCode: 499,
+        status: 'aborted',
+        stream: parsedReq.stream,
+        startedAt,
+        endedAt,
+        messages: parsedReq.messages,
+        outputText: '',
+        toolCalls: [],
+        errorMessage: 'Client closed connection before upstream headers arrived',
+        metrics: {
+          latencyMs: Math.max(1, endedAt - startedAt),
+          ttftMs: null,
+          tokensPerSec: null,
+          costUsd: 0,
+          usage,
+        },
+        requestHeaders: redactHeaders(req.headers),
+        rawRequest: sanitizeForStorage(parsedReqJson),
+        rawResponse: { aborted: true },
+      });
+    });
 
     const transport = targetUrl.protocol === 'https:' ? https : http;
     const upstreamReq = transport.request(
@@ -257,21 +325,9 @@ export class TraceProxyServer {
         const bufferedChunks: Buffer[] = [];
         let capturedBytes = 0;
 
-        upstreamRes.on('data', (chunk: Buffer) => {
-          // 1. Immediately forward downstream with zero blocking
-          res.write(chunk);
-
-          // 2. Tee chunk into incremental SSE parser or bounded response buffer
-          if (accumulator) {
-            accumulator.ingestChunk(utf8Decoder.write(chunk), Date.now());
-          } else if (capturedBytes < maxBytes) {
-            bufferedChunks.push(chunk);
-            capturedBytes += chunk.length;
-          }
-        });
-
-        upstreamRes.on('end', () => {
-          res.end();
+        const recordLlmOrMcpSpan = (aborted: boolean) => {
+          if (spanRecorded) return;
+          spanRecorded = true;
           const endedAt = Date.now();
 
           if (isMcp && parsedMcpReq) {
@@ -282,21 +338,25 @@ export class TraceProxyServer {
               stepIndex: this.store.nextStepIndex(traceId),
               transport: 'http',
               endpoint: req.url ?? '/mcp',
-              statusCode,
+              statusCode: aborted ? 499 : statusCode,
               startedAt,
               endedAt,
               request: parsedMcpReq,
               response: parsedMcpResp,
               requestHeaders: redactHeaders(req.headers),
-              rawRequest: parsedReqJson,
+              rawRequest: sanitizeForStorage(parsedReqJson),
             });
+            if (aborted) {
+              mcpSpan.status = 'aborted';
+              mcpSpan.errorMessage = 'Client closed connection before MCP response completed';
+            }
             this.store.addSpan(mcpSpan);
             return;
           }
 
           const latencyMs = Math.max(1, endedAt - startedAt);
-
           let finalModel = parsedReq.model;
+          let reasoningText: string | undefined;
           let outputText = '';
           let toolCalls: Span['toolCalls'] = [];
           let errorMessage: string | undefined;
@@ -309,14 +369,21 @@ export class TraceProxyServer {
             if (tail) accumulator.ingestChunk(tail, endedAt);
             const streamResult = accumulator.finalize(endedAt);
             if (streamResult.model) finalModel = streamResult.model;
+            reasoningText = streamResult.reasoningText;
             outputText = streamResult.outputText;
             toolCalls = streamResult.toolCalls;
             usageFromProvider = streamResult.usage;
-            rawResponse = { streamed: true, chunkSampleCount: streamResult.rawChunks.length };
+            rawResponse = {
+              streamed: true,
+              aborted,
+              chunkSampleCount: streamResult.rawChunks.length,
+            };
             if (streamResult.firstTokenAtMs !== null) {
               ttftMs = Math.max(1, streamResult.firstTokenAtMs - startedAt);
             }
-            if (statusCode >= 400) {
+            if (aborted) {
+              errorMessage = 'Client aborted stream mid-flight (upstream destroyed)';
+            } else if (statusCode >= 400) {
               errorMessage = `HTTP ${statusCode} (stream)`;
             }
           } else {
@@ -327,16 +394,24 @@ export class TraceProxyServer {
             } catch {
               // keep raw text
             }
-            rawResponse = parsedRespJson;
+            rawResponse = sanitizeForStorage(parsedRespJson);
             const parsedResp = parseProviderResponse(parsedReq.provider, parsedRespJson, statusCode);
             if (parsedResp.model) finalModel = parsedResp.model;
+            reasoningText = parsedResp.reasoningText;
             outputText = parsedResp.outputText;
             toolCalls = parsedResp.toolCalls;
             usageFromProvider = parsedResp.usage;
-            errorMessage = parsedResp.errorMessage;
+            errorMessage = aborted
+              ? 'Client aborted request mid-flight (upstream destroyed)'
+              : parsedResp.errorMessage;
           }
 
-          const usage = ensureUsage(usageFromProvider, parsedReq.messages, outputText, toolCalls);
+          const usage = ensureUsage(
+            usageFromProvider,
+            parsedReq.messages,
+            `${reasoningText ?? ''}${outputText}`,
+            toolCalls,
+          );
           const costUsd = calculateCostUsd(finalModel, usage);
 
           const span: Span = {
@@ -345,16 +420,22 @@ export class TraceProxyServer {
             stepIndex: this.store.nextStepIndex(traceId),
             provider: parsedReq.provider,
             model: finalModel,
+            requestedModel: parsedReq.model,
             endpoint: req.url ?? '/',
             method: req.method ?? 'POST',
-            statusCode,
-            status: statusCode >= 400 || errorMessage ? 'error' : 'ok',
+            statusCode: aborted ? 499 : statusCode,
+            status: aborted
+              ? 'aborted'
+              : statusCode >= 400 || errorMessage
+                ? 'error'
+                : 'ok',
             stream: isEventStream || parsedReq.stream,
             startedAt,
             endedAt,
             temperature: parsedReq.temperature,
             maxTokens: parsedReq.maxTokens,
             messages: parsedReq.messages,
+            reasoningText,
             outputText,
             toolCalls,
             errorMessage,
@@ -367,18 +448,65 @@ export class TraceProxyServer {
                   : null,
               costUsd,
               usage,
+              ...(backpressureEvents > 0 ? { backpressureEvents } : {}),
             },
             requestHeaders: redactHeaders(req.headers),
-            rawRequest: parsedReqJson,
+            rawRequest: sanitizeForStorage(parsedReqJson),
             rawResponse,
           };
 
           this.store.addSpan(span);
+        };
+
+        // Wire unified client-disconnect handler to abort this active upstream stream immediately
+        onAbortActiveStream = () => {
+          upstreamRes.destroy();
+          upstreamReq.destroy();
+          recordLlmOrMcpSpan(true);
+        };
+
+        upstreamRes.on('data', (chunk: Buffer) => {
+          if (clientAborted) return;
+
+          // 1. Immediately forward downstream with explicit Node.js stream backpressure control
+          const canContinue = res.write(chunk);
+          if (!canContinue) {
+            backpressureEvents++;
+            upstreamRes.pause();
+            res.once('drain', () => {
+              if (!clientAborted) {
+                upstreamRes.resume();
+              }
+            });
+          }
+
+          // 2. Tee chunk into incremental SSE parser or bounded response buffer
+          if (accumulator) {
+            accumulator.ingestChunk(utf8Decoder.write(chunk), Date.now());
+          } else if (capturedBytes < maxBytes) {
+            bufferedChunks.push(chunk);
+            capturedBytes += chunk.length;
+          }
+        });
+
+        upstreamRes.on('end', () => {
+          if (!clientAborted) {
+            res.end();
+            recordLlmOrMcpSpan(false);
+          }
+        });
+
+        upstreamRes.on('error', () => {
+          if (clientAborted) {
+            recordLlmOrMcpSpan(true);
+          }
         });
       },
     );
 
     upstreamReq.on('error', (err) => {
+      if (clientAborted || spanRecorded) return;
+      spanRecorded = true;
       const endedAt = Date.now();
       const usage = ensureUsage(undefined, parsedReq.messages, '', []);
       this.store.addSpan({
@@ -406,7 +534,7 @@ export class TraceProxyServer {
           usage,
         },
         requestHeaders: redactHeaders(req.headers),
-        rawRequest: parsedReqJson,
+        rawRequest: sanitizeForStorage(parsedReqJson),
         rawResponse: { error: err.message },
       });
 

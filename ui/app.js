@@ -356,9 +356,11 @@ function renderTimeline() {
     const statusBadgeClass =
       span.status === 'error'
         ? 'badge-critical'
-        : span.status === 'replayed'
-          ? 'badge-replay'
-          : 'badge-ok';
+        : span.status === 'aborted'
+          ? 'badge-warning'
+          : span.status === 'replayed'
+            ? 'badge-replay'
+            : 'badge-ok';
 
     const toolSummary =
       span.toolCalls.length > 0
@@ -485,6 +487,14 @@ function renderInspectTab() {
   if (span.errorMessage) {
     outputCardChildren.push(
       el('div', { className: 'badge badge-critical', textContent: span.errorMessage }),
+    );
+  }
+  if (span.reasoningText) {
+    outputCardChildren.push(
+      el('details', { className: 'msg-block' }, [
+        el('summary', { className: 'msg-role system', textContent: 'Reasoning / Thinking Trace' }),
+        el('pre', { className: 'pre-box', textContent: span.reasoningText }),
+      ]),
     );
   }
   if (span.outputText) {

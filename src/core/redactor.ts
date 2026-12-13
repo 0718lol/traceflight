@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const SENSITIVE_HEADER_KEYS = new Set([
   'authorization',
   'x-api-key',
@@ -54,6 +56,46 @@ export function redactHeaders(
     }
   }
   return safe;
+}
+
+export function truncateBinaryPayload(input: string): string {
+  // Replace inline data:image|audio|application/...;base64,... blobs with deterministic SHA-256 digest
+  const dataUriRe = /data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]{256,})/gi;
+  let out = input.replace(dataUriRe, (_match, mime: string, b64: string) => {
+    const clean = b64.replace(/\s+/g, '');
+    const approxBytes = Math.floor((clean.length * 3) / 4);
+    const hash = createHash('sha256').update(clean).digest('hex').slice(0, 12);
+    return `[TRUNCATED_BINARY mime=${mime} bytes=${approxBytes} sha256=${hash}]`;
+  });
+
+  // Also guard raw standalone base64 blobs (> 8KB) inside JSON fields
+  if (out.length > 8192 && /^[A-Za-z0-9+/=\r\n]+$/.test(out)) {
+    const approxBytes = Math.floor((out.length * 3) / 4);
+    const hash = createHash('sha256').update(out).digest('hex').slice(0, 12);
+    out = `[TRUNCATED_BASE64 bytes=${approxBytes} sha256=${hash}]`;
+  }
+  return out;
+}
+
+export function sanitizeForStorage<T>(value: T): T {
+  if (typeof value === 'string') {
+    return truncateBinaryPayload(redactText(value)) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeForStorage(item)) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(api[_-]?key|secret|password|token|authorization)$/i.test(k)) {
+        out[k] = '[REDACTED_SECRET]';
+      } else {
+        out[k] = sanitizeForStorage(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export function redactUnknown<T>(value: T): T {

@@ -106,10 +106,12 @@ export class StudioServer {
     }
     this.sseClients.clear();
     if (!this.server) return;
-    await new Promise<void>((resolvePromise, reject) => {
-      this.server!.close((err) => (err ? reject(err) : resolvePromise()));
-    });
+    const srv = this.server;
     this.server = undefined;
+    srv.closeAllConnections?.();
+    await new Promise<void>((resolvePromise, reject) => {
+      srv.close((err) => (err ? reject(err) : resolvePromise()));
+    });
   }
 
   private applySecurityHeaders(res: http.ServerResponse, cspNonce?: string): void {

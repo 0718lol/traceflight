@@ -81,6 +81,7 @@ export class IncrementalSseParser {
 
 export interface StreamAccumulatorResult {
   model?: string;
+  reasoningText?: string;
   outputText: string;
   toolCalls: CanonicalToolCall[];
   usage?: TokenUsage;
@@ -95,13 +96,14 @@ interface PartialToolCall {
 }
 
 /**
- * Reconstructs a complete canonical assistant response (text, tool_calls, usage, TTFT)
+ * Reconstructs a complete canonical assistant response (text, reasoning, tool_calls, usage, TTFT)
  * from provider-specific SSE streams without buffering or delaying downstream delivery.
  */
 export class StreamResponseAccumulator {
   private readonly parser = new IncrementalSseParser();
   private readonly provider: ProviderKind;
   private model?: string;
+  private reasoningParts: string[] = [];
   private outputParts: string[] = [];
   private toolCallMap = new Map<number, PartialToolCall>();
   private usage?: TokenUsage;
@@ -132,8 +134,10 @@ export class StreamResponseAccumulator {
         arguments: tc.arguments,
       }));
 
+    const reasoningText = this.reasoningParts.join('');
     return {
       model: this.model,
+      reasoningText: reasoningText || undefined,
       outputText: this.outputParts.join(''),
       toolCalls,
       usage: this.usage,
@@ -178,11 +182,71 @@ export class StreamResponseAccumulator {
       this.model = chunk.model;
     }
 
+    // OpenAI Responses API SSE event format
+    const eventType = chunk.type;
+    if (eventType === 'response.output_text.delta' && typeof chunk.delta === 'string') {
+      this.markFirstToken(nowMs);
+      this.outputParts.push(chunk.delta);
+      return;
+    }
+    if (eventType === 'response.reasoning_summary_text.delta' && typeof chunk.delta === 'string') {
+      this.markFirstToken(nowMs);
+      this.reasoningParts.push(chunk.delta);
+      return;
+    }
+    if (eventType === 'response.output_item.added') {
+      const item = chunk.item as Record<string, unknown> | undefined;
+      if (item?.type === 'function_call') {
+        const idx = typeof chunk.output_index === 'number' ? chunk.output_index : this.toolCallMap.size;
+        this.markFirstToken(nowMs);
+        this.toolCallMap.set(idx, {
+          id: typeof item.call_id === 'string' ? item.call_id : `resp_call_${idx}`,
+          name: typeof item.name === 'string' ? item.name : '',
+          arguments: typeof item.arguments === 'string' ? item.arguments : '',
+        });
+      }
+      return;
+    }
+    if (eventType === 'response.function_call_arguments.delta' && typeof chunk.delta === 'string') {
+      const idx = typeof chunk.output_index === 'number' ? chunk.output_index : 0;
+      const existing = this.toolCallMap.get(idx) ?? { id: `resp_call_${idx}`, name: '', arguments: '' };
+      existing.arguments += chunk.delta;
+      this.toolCallMap.set(idx, existing);
+      this.markFirstToken(nowMs);
+      return;
+    }
+    if (eventType === 'response.completed') {
+      const resp = chunk.response as Record<string, unknown> | undefined;
+      if (typeof resp?.model === 'string') this.model = resp.model;
+      const ru = resp?.usage as Record<string, unknown> | undefined;
+      if (ru && typeof ru.input_tokens === 'number') {
+        const promptTokens = ru.input_tokens;
+        const completionTokens = typeof ru.output_tokens === 'number' ? ru.output_tokens : 0;
+        const inputDetails = ru.input_tokens_details as Record<string, unknown> | undefined;
+        const cachedTokens =
+          typeof inputDetails?.cached_tokens === 'number' ? inputDetails.cached_tokens : undefined;
+        this.usage = {
+          promptTokens,
+          completionTokens,
+          totalTokens:
+            typeof ru.total_tokens === 'number' ? ru.total_tokens : promptTokens + completionTokens,
+          cachedTokens,
+        };
+      }
+      return;
+    }
+
     const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
     const firstChoice = choices[0] as Record<string, unknown> | undefined;
     const delta = firstChoice?.delta as Record<string, unknown> | undefined;
 
     if (delta) {
+      // DeepSeek Reasoner & OpenAI-compatible reasoning_content deltas
+      if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+        this.markFirstToken(nowMs);
+        this.reasoningParts.push(delta.reasoning_content);
+      }
+
       if (typeof delta.content === 'string' && delta.content.length > 0) {
         this.markFirstToken(nowMs);
         this.outputParts.push(delta.content);
@@ -222,7 +286,11 @@ export class StreamResponseAccumulator {
           : promptTokens + completionTokens;
       const promptDetails = usage.prompt_tokens_details as Record<string, unknown> | undefined;
       const cachedTokens =
-        typeof promptDetails?.cached_tokens === 'number' ? promptDetails.cached_tokens : undefined;
+        typeof promptDetails?.cached_tokens === 'number'
+          ? promptDetails.cached_tokens
+          : typeof usage.prompt_cache_hit_tokens === 'number'
+            ? usage.prompt_cache_hit_tokens
+            : undefined;
       this.usage = { promptTokens, completionTokens, totalTokens, cachedTokens };
     }
   }
@@ -261,7 +329,10 @@ export class StreamResponseAccumulator {
     } else if (type === 'content_block_delta') {
       const idx = typeof chunk.index === 'number' ? chunk.index : 0;
       const delta = chunk.delta as Record<string, unknown> | undefined;
-      if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+      if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+        this.markFirstToken(nowMs);
+        this.reasoningParts.push(delta.thinking);
+      } else if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
         this.markFirstToken(nowMs);
         this.outputParts.push(delta.text);
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {

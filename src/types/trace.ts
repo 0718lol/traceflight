@@ -1,6 +1,6 @@
 export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'unknown';
 
-export type SpanStatus = 'ok' | 'error' | 'replayed';
+export type SpanStatus = 'ok' | 'error' | 'replayed' | 'aborted';
 
 export type SpanKind = 'llm' | 'mcp_tool';
 
@@ -40,6 +40,7 @@ export interface SpanMetrics {
   tokensPerSec: number | null;
   costUsd: number;
   usage: TokenUsage;
+  backpressureEvents?: number;
 }
 
 export interface Span {
@@ -50,6 +51,7 @@ export interface Span {
   spanKind?: SpanKind;
   provider: ProviderKind;
   model: string;
+  requestedModel?: string;
   endpoint: string;
   method: string;
   statusCode: number;
@@ -60,6 +62,7 @@ export interface Span {
   temperature?: number;
   maxTokens?: number;
   messages: CanonicalMessage[];
+  reasoningText?: string;
   outputText: string;
   toolCalls: CanonicalToolCall[];
   errorMessage?: string;
