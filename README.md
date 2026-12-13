@@ -1,0 +1,114 @@
+# TraceFlight
+
+**Local-first AI Agent Flight Recorder, Zero-Buffering Streaming LLM Proxy, and Time-Travel Debugger.**
+
+> Stop burning tokens re-running 12-step AI Agents from scratch just to debug step 7.  
+> Intercept OpenAI, Anthropic, and Gemini calls locally with **zero runtime dependencies**, auto-detect infinite tool loops & context bloat, replay any step with edited prompts or mocked tool outputs, and export redacted regression tests.
+
+---
+
+## Why TraceFlight?
+
+| Pain Point in AI Agent Development | How TraceFlight Solves It |
+| :--- | :--- |
+| Cloud observability platforms require accounts, keys, and send private prompts off-machine | **100% local-first** (`127.0.0.1`), append-only JSONL WAL, zero cloud lock-in |
+| Proxy middleware buffers streams and ruins TTFT | **Zero-buffering SSE tee proxy** forwards every TCP chunk immediately while reconstructing text, `tool_calls`, usage, and exact TTFT |
+| Agent gets stuck in an infinite tool loop or explodes context tokens | **Built-in Anomaly Engine** detects repeated identical tool calls (key-order normalized), context bloat, latency spikes, and cost runaways |
+| Fixing step 7 forces re-running steps 1–6 and mutating external APIs | **Time-Travel Replay** lets you edit prompts, swap models, or mock tool outputs right at step $N$ and inspect a side-by-side line & cost diff |
+| Sharing bug traces leaks `sk-*` keys and customer emails | **Automatic Secret & PII Redactor** strips API keys, Bearer tokens, JWTs, and emails before exporting Markdown postmortems or runnable `node:test` regression guards |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Agent["Your AI Agent / SDK\n(OpenAI · Anthropic · Gemini)"] --> Proxy["TraceFlight Proxy (:4318)\nZero-Buffering SSE Tee"]
+  Proxy -->|Live Pass-Through| Upstream["Upstream LLM APIs"]
+  Proxy -->|Incremental UTF-8 + SSE Parser| IR["Canonical Span IR\n+ Pricing + Redactor"]
+  IR --> Store["JSONL WAL + Indexed Store\n+ Anomaly Detector"]
+  Store -->|Live SSE Push| Studio["TraceFlight Studio UI (:4319)\nTimeline · Time-Travel Replay · Diff · Export"]
+  Studio -->|Live or Offline Mock Replay| Replay["Time-Travel Replay Engine"]
+  Replay --> Store
+```
+
+Read the full engineering design and trade-offs in [docs/RFC-001-architecture.md](docs/RFC-001-architecture.md).
+
+---
+
+## 5-Second Quickstart (No API Key Needed)
+
+Experience the full Studio UI, Anomaly Detection, Time-Travel Replay, and Diff engine with pre-seeded real-world Agent failure traces:
+
+```bash
+npm install
+npm run demo
+```
+
+Open **`http://127.0.0.1:4319`**:
+1. Click the **`trace_refund_loop_01`** trace — notice the critical **`tool_loop`** (4x repeated `search_orders`), **`context_bloat`** (11.4x prompt growth), and **`latency_spike`** alerts.
+2. Jump to **Step 4** and open the **Time-Travel Replay** tab.
+3. Click **Insert Loop-Guard Fix**, switch model to `gpt-4.1-mini`, and hit **Replay Step & Compute Diff** to watch the loop break and cost drop immediately.
+4. Open **Export & Test** to copy a redacted Markdown Postmortem or runnable `node:test` regression test.
+
+---
+
+## Intercept Your Real AI Agent
+
+Start TraceFlight in live recording mode:
+
+```bash
+npm start
+```
+
+Point your existing SDKs at the local proxy (zero code changes required):
+
+```bash
+# OpenAI / OpenAI-compatible SDKs
+export OPENAI_BASE_URL="http://127.0.0.1:4318/v1"
+
+# Anthropic SDK
+export ANTHROPIC_BASE_URL="http://127.0.0.1:4318/anthropic"
+
+# Gemini REST / SDK
+export GEMINI_BASE_URL="http://127.0.0.1:4318/gemini"
+```
+
+*(Optional)* Pass `x-traceflight-trace-id: my-run-123` to explicitly group custom runs; otherwise TraceFlight automatically clusters multi-turn calls by system+user conversation prefix hash.
+
+---
+
+## CLI Commands
+
+```bash
+traceflight start [--proxy-port 4318] [--ui-port 4319] [--data ./.traceflight/traces.jsonl]
+traceflight demo  [--proxy-port 4318] [--ui-port 4319]
+traceflight stats [--data ./.traceflight/traces.jsonl]
+traceflight export <traceId> [--format markdown|test]
+```
+
+---
+
+## Engineering Highlights
+
+- **Zero Runtime Dependencies**: Built entirely on Node.js standard modules (`node:http`, `node:https`, `node:crypto`, `node:string_decoder`, `node:test`) with strict TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`).
+- **Chunk-Safe SSE & Multi-Byte UTF-8 Streaming**: Uses `StringDecoder('utf8')` and an incremental CRLF/LF SSE state machine to safely reassemble fragmented `tool_calls` deltas without corrupting CJK/emoji characters across TCP packets.
+- **Bounded Diff & Memory Safeguards**: LCS line diff with worst-case DP cell caps and 10 MiB proxy payload guards prevent OOM DoS.
+- **Hardened Local Studio Security**: Per-request cryptographic CSP nonces, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, Fetch Metadata CSRF checks on `POST` routes, and zero `innerHTML` DOM sinks.
+
+---
+
+## Run Tests
+
+```bash
+npm run typecheck
+npm test
+```
+
+Includes unit tests for SSE stream reassembly, JSON-normalized tool-loop detection, secret/PII redaction, Time-Travel Replay diffing, and a full **E2E live streaming proxy + Studio server** test.
+
+---
+
+## License
+
+MIT

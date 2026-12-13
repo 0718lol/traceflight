@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>TraceFlight Studio — AI Agent Flight Recorder & Time-Travel Debugger</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="live-dot" aria-hidden="true"></span>
+        <h1>TraceFlight</h1>
+        <span class="badge badge-muted">Flight Recorder</span>
+      </div>
+
+      <div class="proxy-pill" title="Set OPENAI_BASE_URL to this proxy endpoint">
+        <span class="pill-label">Proxy</span>
+        <code id="proxy-url">http://127.0.0.1:4318/v1</code>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="sr-only" for="search-input">Filter traces</label>
+        <input
+          id="search-input"
+          class="search-input"
+          type="search"
+          placeholder="Filter traces, models, anomalies..."
+          autocomplete="off"
+        />
+        <button type="button" id="btn-seed" class="btn btn-secondary">Load Demo Traces</button>
+        <button type="button" id="btn-clear" class="btn btn-ghost">Clear</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="pane pane-traces" aria-label="Recorded traces">
+        <div class="pane-header">
+          <h2>Traces</h2>
+          <span id="trace-count" class="count-pill">0</span>
+        </div>
+        <div id="trace-list" class="pane-scroll" role="list"></div>
+      </aside>
+
+      <section class="pane pane-timeline" aria-label="Execution timeline">
+        <div class="pane-header">
+          <h2 id="trace-title">Select a trace</h2>
+          <span id="trace-id-badge" class="mono muted"></span>
+        </div>
+
+        <div class="pane-scroll" id="timeline-body">
+          <div id="kpi-strip" class="kpi-strip"></div>
+          <div id="anomaly-banner" class="anomaly-banner" hidden></div>
+          <div id="waterfall-list" class="waterfall-list"></div>
+        </div>
+      </section>
+
+      <section class="pane pane-inspector" aria-label="Step inspector and time-travel replay">
+        <div class="tabs-bar" role="tablist" aria-label="Step inspector views">
+          <button
+            type="button"
+            id="tab-inspect"
+            role="tab"
+            aria-selected="true"
+            tabindex="0"
+          >
+            Inspect
+          </button>
+          <button
+            type="button"
+            id="tab-replay"
+            role="tab"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Time-Travel Replay
+          </button>
+          <button
+            type="button"
+            id="tab-export"
+            role="tab"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Export &amp; Test
+          </button>
+        </div>
+
+        <div class="inspector-panels">
+          <div
+            id="panel-inspect"
+            role="tabpanel"
+            aria-labelledby="tab-inspect"
+            tabindex="0"
+          >
+            <div class="panel-inner" id="inspect-content"></div>
+          </div>
+
+          <div
+            id="panel-replay"
+            role="tabpanel"
+            aria-labelledby="tab-replay"
+            hidden="until-found"
+          >
+            <div class="panel-inner" id="replay-content"></div>
+          </div>
+
+          <div
+            id="panel-export"
+            role="tabpanel"
+            aria-labelledby="tab-export"
+            hidden="until-found"
+          >
+            <div class="panel-inner" id="export-content"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script nonce="{{CSP_NONCE}}" type="module" src="/app.js"></script>
+  </body>
+</html>

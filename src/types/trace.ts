@@ -1,0 +1,137 @@
+export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'unknown';
+
+export type SpanStatus = 'ok' | 'error' | 'replayed';
+
+export interface CanonicalToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface CanonicalMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  name?: string;
+  toolCallId?: string;
+  toolCalls?: CanonicalToolCall[];
+}
+
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens?: number;
+  estimated?: boolean;
+}
+
+export interface SpanMetrics {
+  latencyMs: number;
+  ttftMs: number | null;
+  tokensPerSec: number | null;
+  costUsd: number;
+  usage: TokenUsage;
+}
+
+export interface Span {
+  id: string;
+  traceId: string;
+  parentSpanId?: string;
+  stepIndex: number;
+  provider: ProviderKind;
+  model: string;
+  endpoint: string;
+  method: string;
+  statusCode: number;
+  status: SpanStatus;
+  stream: boolean;
+  startedAt: number;
+  endedAt: number;
+  temperature?: number;
+  maxTokens?: number;
+  messages: CanonicalMessage[];
+  outputText: string;
+  toolCalls: CanonicalToolCall[];
+  errorMessage?: string;
+  metrics: SpanMetrics;
+  requestHeaders: Record<string, string>;
+  rawRequest: unknown;
+  rawResponse: unknown;
+  replayMeta?: {
+    sourceSpanId: string;
+    mode: 'live' | 'mock';
+    mutations: string[];
+  };
+}
+
+export type AnomalyKind =
+  | 'tool_loop'
+  | 'context_bloat'
+  | 'high_cost'
+  | 'latency_spike'
+  | 'error_cascade';
+
+export type AnomalySeverity = 'warning' | 'critical';
+
+export interface TraceAnomaly {
+  id: string;
+  kind: AnomalyKind;
+  severity: AnomalySeverity;
+  title: string;
+  detail: string;
+  spanIds: string[];
+}
+
+export interface TraceSummary {
+  traceId: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  spanCount: number;
+  errorCount: number;
+  models: string[];
+  providers: ProviderKind[];
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  totalLatencyMs: number;
+  anomalies: TraceAnomaly[];
+}
+
+export interface TraceDetail extends TraceSummary {
+  spans: Span[];
+}
+
+export interface ReplayRequest {
+  sourceSpanId: string;
+  mode?: 'live' | 'mock';
+  model?: string;
+  temperature?: number;
+  messages?: CanonicalMessage[];
+  mockToolOutputs?: Record<string, string>;
+  upstreamUrl?: string;
+  apiKey?: string;
+}
+
+export interface DiffLine {
+  type: 'unchanged' | 'added' | 'removed';
+  text: string;
+}
+
+export interface ReplayResult {
+  originalSpan: Span;
+  replayedSpan: Span;
+  diff: {
+    outputLines: DiffLine[];
+    promptTokenDelta: number;
+    completionTokenDelta: number;
+    totalTokenDelta: number;
+    costUsdDelta: number;
+    latencyMsDelta: number;
+    toolCallChanges: {
+      original: string[];
+      replayed: string[];
+      changed: boolean;
+    };
+  };
+}

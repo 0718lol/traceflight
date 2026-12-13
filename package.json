@@ -1,0 +1,50 @@
+{
+  "name": "traceflight",
+  "version": "0.1.0",
+  "description": "Local-first AI Agent Flight Recorder, Streaming LLM Proxy & Time-Travel Debugger",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "traceflight": "./dist/src/cli.js"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "ui",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "start": "npm run build && node dist/src/cli.js start",
+    "demo": "npm run build && node dist/src/cli.js demo",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "ai-agent",
+    "llm-debugger",
+    "observability",
+    "time-travel-debugging",
+    "openai-proxy",
+    "anthropic-proxy",
+    "gemini-proxy",
+    "mcp",
+    "developer-tools"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
