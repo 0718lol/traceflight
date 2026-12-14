@@ -2,7 +2,7 @@
   "mcpServers": {
     "traceflight": {
       "command": "node",
-      "args": ["./dist/src/cli.js", "serve-mcp", "--data", "./.traceflight/traces.jsonl"]
+      "args": ["./dist/src/bin.js", "serve-mcp"]
     }
   }
 }

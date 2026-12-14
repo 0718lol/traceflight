@@ -74,6 +74,33 @@ Reproducible benchmark (`npm run bench`, Node v24.9.0, 150 concurrent SSE stream
 
 ---
 
+## Self-Debugging MCP Server (`traceflight serve-mcp`)
+
+TraceFlight includes a zero-dependency stdio JSON-RPC 2.0 MCP Server (`src/mcp-server/traceflight-mcp.ts`) exposing 5 tools so Claude Code, Cursor, or Windsurf can autonomously inspect captured traces and debug Agents:
+
+| Tool | Purpose |
+| :--- | :--- |
+| `list_traces` | List recent Agent & MCP traces with anomaly counts, token totals, and USD cost |
+| `get_anomalies` | Fetch detected `tool_loop`, `context_bloat`, `prompt_injection`, `model_substitution`, `latency_spike`, and `error_cascade` alerts |
+| `inspect_trace` | Retrieve redacted step-by-step timeline, tool calls, reasoning traces, and metrics |
+| `analyze_context_bloat` | Run Context X-Ray on any span to pinpoint the #1 prompt token offender & pruning advice |
+| `replay_step` | Execute live Time-Travel Replay with prompt overrides or mocked tool outputs and return output diff + cost delta |
+
+Add to `.claude/settings.json` or Cursor MCP settings (see [`examples/claude-code-mcp.json`](examples/claude-code-mcp.json)):
+
+```json
+{
+  "mcpServers": {
+    "traceflight": {
+      "command": "node",
+      "args": ["./dist/src/bin.js", "serve-mcp"]
+    }
+  }
+}
+```
+
+---
+
 ## CLI Reference
 
 ```bash
