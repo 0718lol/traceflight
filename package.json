@@ -1,14 +1,14 @@
 {
   "name": "traceflight",
-  "version": "2.0.0",
-  "description": "Local-first AI Agent & MCP Flight Recorder, Active Runaway Circuit Breaker, SQLite FTS5 Analytics & Real Time-Travel Debugger",
+  "version": "2.1.0",
+  "description": "Local-first AI Agent & MCP Flight Recorder, Outbound DLP Secret Firewall, Active Circuit Breaker, Claude Code Hooks, OTLP Receiver & SQLite FTS5 Studio",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=22.5.0"
   },
   "bin": {
-    "traceflight": "./dist/src/cli.js"
+    "traceflight": "./dist/src/bin.js"
   },
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",

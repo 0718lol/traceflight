@@ -11,6 +11,8 @@ export * from './core/diff.js';
 export * from './core/replay.js';
 export * from './core/exporter.js';
 export * from './core/otel-exporter.js';
+export * from './core/otel-receiver.js';
+export * from './core/hooks.js';
 export * from './core/eval-runner.js';
 export * from './core/session-importer.js';
 export * from './storage/trace-store.js';

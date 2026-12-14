@@ -139,6 +139,64 @@ export function GuardrailsView({ policy, onChange }: Props) {
           </div>
         </div>
 
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() =>
+              void savePolicy({ blockSecretExfiltration: !policy.blockSecretExfiltration })
+            }
+            className={`rounded-lg border p-3.5 text-left transition ${
+              policy.blockSecretExfiltration
+                ? 'border-emerald-500/40 bg-emerald-500/10'
+                : 'border-zinc-800 bg-zinc-950/70'
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-semibold text-zinc-100">
+              <span>Outbound DLP Secret Firewall</span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] ${
+                  policy.blockSecretExfiltration
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {policy.blockSecretExfiltration ? 'ON' : 'OFF'}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-400">
+              Blocks prompts containing private keys, AWS AKIA keys, API tokens, or DB passwords with HTTP 429 before leaving localhost.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void savePolicy({ enableDevCache: !policy.enableDevCache })}
+            className={`rounded-lg border p-3.5 text-left transition ${
+              policy.enableDevCache
+                ? 'border-indigo-500/40 bg-indigo-500/10'
+                : 'border-zinc-800 bg-zinc-950/70'
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-semibold text-zinc-100">
+              <span>Deterministic Dev Response Cache</span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] ${
+                  policy.enableDevCache
+                    ? 'bg-indigo-500/20 text-indigo-300'
+                    : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {policy.enableDevCache ? 'ON' : 'OFF'}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-400">
+              Serves exact repeat deterministic dev requests (temperature=0) from SQLite in &lt;1ms at $0.00 cost.
+            </p>
+          </button>
+        </div>
+
         <div className="mt-5 flex items-center justify-between">
           <span className="text-xs text-zinc-400">{savedMsg}</span>
           <button

@@ -16,6 +16,8 @@ import {
   parseMcpResponse,
 } from '../core/mcp-parser.js';
 import { DEFAULT_GUARDRAIL_POLICY, evaluateGuardrails } from '../core/circuit-breaker.js';
+import { parseClaudeCodeHookEvent } from '../core/hooks.js';
+import { parseOtlpTracePayload } from '../core/otel-receiver.js';
 import { calculateCostUsd } from '../core/pricing.js';
 import { redactHeaders, sanitizeForStorage } from '../core/redactor.js';
 import { StreamResponseAccumulator } from '../core/sse-parser.js';
@@ -211,6 +213,41 @@ export class TraceProxyServer {
       return;
     }
 
+    // Native inbound OpenTelemetry OTLP/JSON receiver (`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`)
+    const reqPath = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    if (req.method === 'POST' && reqPath === '/v1/traces') {
+      try {
+        const otlpJson = JSON.parse(rawBodyBuf.toString('utf8')) as unknown;
+        const ingested = parseOtlpTracePayload(otlpJson);
+        for (const span of ingested) {
+          this.store.addSpan(span);
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ partialSuccess: {}, ingestedSpans: ingested.length }));
+      } catch (err) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: `Invalid OTLP JSON payload: ${(err as Error).message}` }));
+      }
+      return;
+    }
+
+    // Native Claude Code Hook receiver on proxy port
+    if (req.method === 'POST' && reqPath === '/api/hooks/claude-code') {
+      try {
+        const hookJson = JSON.parse(rawBodyBuf.toString('utf8')) as Record<string, unknown>;
+        const sid = typeof hookJson.session_id === 'string' ? hookJson.session_id.slice(0, 20) : 'default';
+        const stepIdx = this.store.nextStepIndex(`hook_${sid}`);
+        const span = parseClaudeCodeHookEvent(hookJson, stepIdx);
+        this.store.addSpan(span);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ recorded: true, spanId: span.id }));
+      } catch (err) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: (err as Error).message }));
+      }
+      return;
+    }
+
     const { provider, targetUrl } = resolveUpstream(req.url ?? '/', req.headers, this.options);
 
     let parsedReqJson: unknown = undefined;
@@ -263,7 +300,7 @@ export class TraceProxyServer {
           stream: parsedReq.stream,
           startedAt,
           endedAt,
-          messages: parsedReq.messages,
+          messages: sanitizeForStorage(parsedReq.messages),
           outputText: '',
           toolCalls: [],
           errorMessage: decision.reason,
@@ -293,6 +330,68 @@ export class TraceProxyServer {
             },
           }),
         );
+        return;
+      }
+    }
+
+    // Optional Deterministic Local Dev Cache (zero-cost instant replay for repeated dev runs)
+    const devCacheKey =
+      !isMcp &&
+      this.guardrails.enableDevCache &&
+      !parsedReq.stream &&
+      (parsedReq.temperature === undefined || parsedReq.temperature === 0)
+        ? createHash('sha256')
+            .update(`${parsedReq.provider}:${parsedReq.model}:${rawBodyBuf.toString('utf8')}`)
+            .digest('hex')
+        : null;
+
+    if (devCacheKey) {
+      const cached = this.store.getCachedResponse(devCacheKey);
+      if (cached) {
+        const endedAt = Date.now();
+        let parsedCached: unknown = cached.body;
+        try {
+          parsedCached = JSON.parse(cached.body);
+        } catch {
+          // keep text
+        }
+        const parsedResp = parseProviderResponse(parsedReq.provider, parsedCached, cached.statusCode);
+        const usage = ensureUsage(parsedResp.usage, parsedReq.messages, parsedResp.outputText, parsedResp.toolCalls);
+        this.store.addSpan({
+          id: `span_${randomUUID().slice(0, 10)}`,
+          traceId,
+          stepIndex: this.store.nextStepIndex(traceId),
+          provider: parsedReq.provider,
+          model: cached.model,
+          requestedModel: parsedReq.model,
+          endpoint: `${req.url ?? '/'} [CACHE HIT]`,
+          method: req.method ?? 'POST',
+          statusCode: cached.statusCode,
+          status: 'ok',
+          stream: false,
+          startedAt,
+          endedAt,
+          messages: parsedReq.messages,
+          reasoningText: parsedResp.reasoningText,
+          outputText: parsedResp.outputText,
+          toolCalls: parsedResp.toolCalls,
+          metrics: {
+            latencyMs: Math.max(1, endedAt - startedAt),
+            ttftMs: null,
+            tokensPerSec: null,
+            costUsd: 0,
+            usage,
+          },
+          requestHeaders: { ...redactHeaders(req.headers), 'x-traceflight-cache': 'HIT' },
+          rawRequest: sanitizeForStorage(parsedReqJson),
+          rawResponse: { cacheHit: true },
+        });
+        res.writeHead(cached.statusCode, {
+          'content-type': cached.contentType,
+          'x-traceflight-trace-id': traceId,
+          'x-traceflight-cache': 'HIT',
+        });
+        res.end(cached.body);
         return;
       }
     }
@@ -470,6 +569,14 @@ export class TraceProxyServer {
               parsedRespJson = JSON.parse(fullText);
             } catch {
               // keep raw text
+            }
+            if (devCacheKey && !aborted && statusCode >= 200 && statusCode < 300) {
+              this.store.setCachedResponse(devCacheKey, {
+                statusCode,
+                contentType: contentType || 'application/json',
+                body: fullText,
+                model: parsedReq.model,
+              });
             }
             rawResponse = sanitizeForStorage(parsedRespJson);
             const parsedResp = parseProviderResponse(parsedReq.provider, parsedRespJson, statusCode);

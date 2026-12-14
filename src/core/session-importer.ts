@@ -192,6 +192,145 @@ function parseClaudeCodeFile(filePath: string): Span[] {
   return spans;
 }
 
+function parseCodexFile(filePath: string): Span[] {
+  const spans: Span[] = [];
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    return spans;
+  }
+
+  const lines = raw.split('\n');
+  const sessionId = basename(filePath, '.jsonl').slice(0, 24);
+  const traceId = `codex_${sessionId}`;
+  const history: CanonicalMessage[] = [];
+  let model = 'o3';
+  let stepIndex = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const timestamp =
+      typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) || Date.now() : Date.now();
+    const payload = (entry.payload && typeof entry.payload === 'object'
+      ? entry.payload
+      : entry) as Record<string, unknown>;
+
+    if (entry.type === 'session_meta' && typeof payload.model === 'string') {
+      model = payload.model;
+      continue;
+    }
+
+    if (entry.type === 'response_item') {
+      const itemType = payload.type;
+      const role = payload.role;
+      if (itemType === 'message' && role === 'user') {
+        const content = Array.isArray(payload.content)
+          ? (payload.content as Array<Record<string, unknown>>)
+              .map((c) => (typeof c.text === 'string' ? c.text : ''))
+              .filter(Boolean)
+              .join('\n')
+          : String(payload.content ?? '');
+        if (content.trim()) {
+          history.push({ role: 'user', content: sanitizeForStorage(content.slice(0, 4000)) });
+        }
+      } else if (itemType === 'message' && role === 'assistant') {
+        const text = Array.isArray(payload.content)
+          ? (payload.content as Array<Record<string, unknown>>)
+              .map((c) => (typeof c.text === 'string' ? c.text : ''))
+              .filter(Boolean)
+              .join('\n')
+          : String(payload.content ?? '');
+        if (!text.trim()) continue;
+        stepIndex++;
+        const promptTok = Math.max(1, Math.ceil(history.map((m) => m.content).join('\n').length / 4));
+        const compTok = Math.max(1, Math.ceil(text.length / 4));
+        const usage = { promptTokens: promptTok, completionTokens: compTok, totalTokens: promptTok + compTok, estimated: true };
+        spans.push({
+          id: `cdx_${stableId(`${filePath}:${stepIndex}:${timestamp}`)}`,
+          traceId,
+          stepIndex,
+          provider: 'openai',
+          model,
+          requestedModel: model,
+          endpoint: 'local://codex',
+          method: 'IMPORT',
+          statusCode: 200,
+          status: 'ok',
+          stream: true,
+          startedAt: timestamp,
+          endedAt: timestamp + 650,
+          messages: history.slice(-10),
+          outputText: sanitizeForStorage(text),
+          toolCalls: [],
+          metrics: {
+            latencyMs: 650,
+            ttftMs: null,
+            tokensPerSec: null,
+            costUsd: calculateCostUsd(model, usage),
+            usage,
+          },
+          requestHeaders: { 'x-traceflight-source': 'codex-local-jsonl' },
+          rawRequest: { sourceFile: basename(filePath) },
+          rawResponse: { imported: true },
+        });
+        history.push({ role: 'assistant', content: sanitizeForStorage(text.slice(0, 2000)) });
+      } else if (itemType === 'function_call') {
+        const fnName = typeof payload.name === 'string' ? payload.name : 'codex_tool';
+        const fnArgs =
+          typeof payload.arguments === 'string'
+            ? payload.arguments
+            : JSON.stringify(payload.arguments ?? {});
+        stepIndex++;
+        const tc: CanonicalToolCall = {
+          id: typeof payload.call_id === 'string' ? payload.call_id : `cdx_call_${stepIndex}`,
+          name: fnName,
+          arguments: sanitizeForStorage(fnArgs),
+        };
+        const usage = { promptTokens: 120, completionTokens: 30, totalTokens: 150, estimated: true };
+        spans.push({
+          id: `cdx_${stableId(`${filePath}:fn:${stepIndex}:${tc.id}`)}`,
+          traceId,
+          stepIndex,
+          provider: 'openai',
+          model,
+          requestedModel: model,
+          endpoint: 'local://codex',
+          method: 'IMPORT',
+          statusCode: 200,
+          status: 'ok',
+          stream: true,
+          startedAt: timestamp,
+          endedAt: timestamp + 400,
+          messages: history.slice(-10),
+          outputText: '',
+          toolCalls: [tc],
+          metrics: {
+            latencyMs: 400,
+            ttftMs: null,
+            tokensPerSec: null,
+            costUsd: calculateCostUsd(model, usage),
+            usage,
+          },
+          requestHeaders: { 'x-traceflight-source': 'codex-local-jsonl' },
+          rawRequest: { sourceFile: basename(filePath) },
+          rawResponse: { imported: true },
+        });
+      }
+    }
+  }
+
+  return spans;
+}
+
 /**
  * Discovers and imports real local Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`)
  * session logs read-only into TraceFlight SQLite so developers can inspect real historical runs.
@@ -210,6 +349,7 @@ export function scanLocalCodingAgentSessions(options?: {
 
   const spans: Span[] = [];
   let claudeCount = 0;
+  let codexCount = 0;
 
   for (const f of claudeFiles) {
     const parsed = parseClaudeCodeFile(f);
@@ -217,9 +357,15 @@ export function scanLocalCodingAgentSessions(options?: {
     spans.push(...parsed);
   }
 
+  for (const f of codexFiles) {
+    const parsed = parseCodexFile(f);
+    codexCount += parsed.length;
+    spans.push(...parsed);
+  }
+
   return {
     spans,
     scannedFiles: claudeFiles.length + codexFiles.length,
-    sources: { claudeCode: claudeCount, codex: 0 },
+    sources: { claudeCode: claudeCount, codex: codexCount },
   };
 }

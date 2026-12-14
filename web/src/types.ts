@@ -1,4 +1,4 @@
-export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'unknown';
+export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'otel' | 'claude_hook' | 'unknown';
 export type SpanStatus = 'ok' | 'error' | 'replayed' | 'aborted' | 'blocked';
 
 export interface CanonicalToolCall {
@@ -98,6 +98,8 @@ export interface GuardrailPolicy {
   enabled: boolean;
   maxTraceCostUsd: number | null;
   maxIdenticalToolLoops: number | null;
+  blockSecretExfiltration: boolean;
+  enableDevCache: boolean;
 }
 
 export interface AnalyticsSummary {

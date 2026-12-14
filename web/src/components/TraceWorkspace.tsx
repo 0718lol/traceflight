@@ -50,6 +50,14 @@ export function TraceWorkspace({
   const [replaying, setReplaying] = useState(false);
   const [replayError, setReplayError] = useState('');
   const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
+  const [compareModelsInput, setCompareModelsInput] = useState('gpt-4o, gpt-4.1-mini, deepseek-chat');
+  const [comparing, setComparing] = useState(false);
+  const [compareResult, setCompareResult] = useState<{
+    sourceSpanId: string;
+    fastestModel?: string;
+    cheapestModel?: string;
+    entries: Array<{ model: string; ok: boolean; error?: string; result?: ReplayResult }>;
+  } | null>(null);
   const [liveStreamText, setLiveStreamText] = useState('');
   const [liveStreamReasoning, setLiveStreamReasoning] = useState('');
 
@@ -689,15 +697,105 @@ export function TraceWorkspace({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={replaying}
-                  onClick={() => void handleStreamingReplay()}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  {replaying ? 'Streaming Live Replay...' : 'Run Live Streaming Replay'}
-                </button>
+                <div className="mt-2.5">
+                  <label className="text-[11px] text-zinc-400">Parallel A/B Compare Models (comma-separated)</label>
+                  <input
+                    value={compareModelsInput}
+                    onChange={(e) => setCompareModelsInput(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                  />
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={replaying || comparing}
+                    onClick={() => void handleStreamingReplay()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {replaying ? 'Streaming Live Replay...' : 'Run Live Streaming Replay'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={replaying || comparing}
+                    onClick={async () => {
+                      if (!selectedSpan) return;
+                      setComparing(true);
+                      setReplayError('');
+                      setCompareResult(null);
+                      try {
+                        const models = compareModelsInput
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        const mutatedMessages = selectedSpan.messages.map((m) => ({ ...m }));
+                        const sysIdx = mutatedMessages.findIndex((m) => m.role === 'system');
+                        if (replaySysPrompt.trim()) {
+                          if (sysIdx >= 0) mutatedMessages[sysIdx]!.content = replaySysPrompt;
+                          else mutatedMessages.unshift({ role: 'system', content: replaySysPrompt });
+                        }
+                        const { comparison } = await api.compareModels({
+                          sourceSpanId: selectedSpan.id,
+                          models,
+                          messages: mutatedMessages,
+                          apiKey: replayApiKey.trim() || undefined,
+                          upstreamUrl: replayUpstream.trim() || undefined,
+                        });
+                        setCompareResult(comparison);
+                        onRefresh();
+                      } catch (err) {
+                        setReplayError((err as Error).message);
+                      } finally {
+                        setComparing(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 hover:border-indigo-500 disabled:opacity-50"
+                  >
+                    {comparing ? 'Comparing...' : 'Parallel A/B Compare'}
+                  </button>
+                </div>
+
+                {compareResult && compareResult.sourceSpanId === selectedSpan.id && (
+                  <div className="mt-3 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Parallel A/B Comparison Results
+                    </div>
+                    {compareResult.entries.map((entry) => (
+                      <div key={entry.model} className="rounded border border-zinc-800 bg-zinc-900/70 p-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold text-zinc-100">{entry.model}</span>
+                            {entry.model === compareResult.fastestModel && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                Fastest
+                              </span>
+                            )}
+                            {entry.model === compareResult.cheapestModel && (
+                              <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                                Cheapest
+                              </span>
+                            )}
+                          </div>
+                          {entry.ok && entry.result ? (
+                            <span className="font-mono text-[11px] text-zinc-400">
+                              {fmtMs(entry.result.replayedSpan.metrics.latencyMs)} ·{' '}
+                              {fmtUsd(entry.result.replayedSpan.metrics.costUsd)}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-rose-400">{entry.error}</span>
+                          )}
+                        </div>
+                        {entry.ok && entry.result && (
+                          <pre className="mt-1 whitespace-pre-wrap text-[11px] text-zinc-300">
+                            {entry.result.replayedSpan.outputText.slice(0, 220)}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {replayError && (
                   <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">

@@ -107,7 +107,44 @@ export class TraceStore extends EventEmitter<TraceStoreEvents> {
         tool_names,
         tokenize = 'unicode61'
       );
+
+      CREATE TABLE IF NOT EXISTS dev_cache (
+        cache_key TEXT PRIMARY KEY,
+        status_code INTEGER NOT NULL,
+        content_type TEXT NOT NULL,
+        body TEXT NOT NULL,
+        model TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
+  }
+
+  getCachedResponse(
+    cacheKey: string,
+  ): { statusCode: number; contentType: string; body: string; model: string } | undefined {
+    const row = this.db
+      .prepare('SELECT status_code, content_type, body, model FROM dev_cache WHERE cache_key = ?')
+      .get(cacheKey) as
+      | { status_code: number; content_type: string; body: string; model: string }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      statusCode: Number(row.status_code),
+      contentType: row.content_type,
+      body: row.body,
+      model: row.model,
+    };
+  }
+
+  setCachedResponse(
+    cacheKey: string,
+    entry: { statusCode: number; contentType: string; body: string; model: string },
+  ): void {
+    this.db
+      .prepare(
+        'INSERT OR REPLACE INTO dev_cache (cache_key, status_code, content_type, body, model, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(cacheKey, entry.statusCode, entry.contentType, entry.body, entry.model, Date.now());
   }
 
   private syncLastRowid(): void {

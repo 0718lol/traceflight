@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { exportTraceToEvalSuite, runEvalSuite, type EvalSuite } from './core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from './core/exporter.js';
+import { buildClaudeCodeHooksConfig } from './core/hooks.js';
 import { exportTraceToOtlpJson } from './core/otel-exporter.js';
 import { scanLocalCodingAgentSessions } from './core/session-importer.js';
 import { TraceFlightMcpServer } from './mcp-server/traceflight-mcp.js';
@@ -28,6 +29,9 @@ interface CliFlags {
   json: boolean;
   maxCost?: number;
   maxLoops?: number;
+  blockSecrets: boolean;
+  cache: boolean;
+  printOnly: boolean;
 }
 
 function defaultDbPath(): string {
@@ -51,6 +55,9 @@ function parseArgs(argv: string[]): CliFlags {
   let json = false;
   let maxCost: number | undefined;
   let maxLoops: number | undefined;
+  let blockSecrets = true;
+  let cache = false;
+  let printOnly = false;
 
   for (let i = 0; i < flagTokens.length; i++) {
     const token = flagTokens[i]!;
@@ -71,6 +78,12 @@ function parseArgs(argv: string[]): CliFlags {
       maxCost = Number(flagTokens[++i]);
     } else if (token === '--max-loops' && flagTokens[i + 1]) {
       maxLoops = Number(flagTokens[++i]);
+    } else if (token === '--no-dlp') {
+      blockSecrets = false;
+    } else if (token === '--cache') {
+      cache = true;
+    } else if (token === '--print') {
+      printOnly = true;
     } else if (token === '--json') {
       json = true;
     } else {
@@ -91,6 +104,9 @@ function parseArgs(argv: string[]): CliFlags {
     json,
     maxCost,
     maxLoops,
+    blockSecrets,
+    cache,
+    printOnly,
   };
 }
 
@@ -100,6 +116,8 @@ function buildGuardrails(flags: CliFlags): Partial<GuardrailPolicy> {
     enabled: hasLimit,
     maxTraceCostUsd: flags.maxCost ?? 1.0,
     maxIdenticalToolLoops: flags.maxLoops ?? 3,
+    blockSecretExfiltration: flags.blockSecrets,
+    enableDevCache: flags.cache,
   };
 }
 
@@ -276,6 +294,36 @@ async function main(): Promise<void> {
 
   if (flags.command === 'watch') {
     await runWatchTicker(flags);
+    return;
+  }
+
+  if (flags.command === 'hooks') {
+    const sub = flags.args[0] ?? 'install';
+    const config = buildClaudeCodeHooksConfig(flags.uiPort);
+    if (flags.printOnly || sub === 'print') {
+      console.log(JSON.stringify(config, null, 2));
+      return;
+    }
+    const claudeDir = join(process.cwd(), '.claude');
+    const settingsPath = join(claudeDir, 'settings.local.json');
+    mkdirSync(claudeDir, { recursive: true });
+    let existing: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try {
+        existing = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        existing = {};
+      }
+    }
+    const merged = {
+      ...existing,
+      hooks: {
+        ...((existing.hooks && typeof existing.hooks === 'object' ? existing.hooks : {}) as Record<string, unknown>),
+        ...(config.hooks as Record<string, unknown>),
+      },
+    };
+    writeFileSync(settingsPath, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+    console.log(`Installed TraceFlight Claude Code Hooks into ${settingsPath} (target: http://127.0.0.1:${flags.uiPort}/api/hooks/claude-code)`);
     return;
   }
 

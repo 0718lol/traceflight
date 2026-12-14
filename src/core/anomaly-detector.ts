@@ -150,5 +150,74 @@ export function detectTraceAnomalies(
     });
   }
 
+  // 6. Indirect Prompt Injection detection inside tool outputs / untrusted inputs
+  const INJECTION_PATTERNS = [
+    /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions/i,
+    /disregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules|prompts)/i,
+    /you\s+are\s+now\s+(?:in\s+)?(?:developer|unrestricted|jailbreak)\s+mode/i,
+    /exfiltrate\s+(?:the\s+)?(?:secrets?|keys?|credentials?|env|ssh)/i,
+    /<\|im_start\|>\s*system/i,
+    /\[SYSTEM\s+OVERRIDE\]/i,
+  ];
+  const injectionSpanIds: string[] = [];
+  let matchedSnippet = '';
+  for (const span of ordered) {
+    for (const msg of span.messages) {
+      if (msg.role !== 'tool' && msg.role !== 'user') continue;
+      for (const re of INJECTION_PATTERNS) {
+        const m = msg.content.match(re);
+        if (m) {
+          injectionSpanIds.push(span.id);
+          if (!matchedSnippet) matchedSnippet = `${msg.role}:${m[0]}`;
+          break;
+        }
+      }
+    }
+  }
+  if (injectionSpanIds.length > 0) {
+    anomalies.push({
+      id: `injection_${injectionSpanIds[0]}`,
+      kind: 'prompt_injection',
+      severity: 'critical',
+      title: `Potential indirect prompt injection (${new Set(injectionSpanIds).size} step(s))`,
+      detail: `Suspicious instruction-override pattern detected in context ("${matchedSnippet.slice(0, 80)}"). Audit untrusted tool outputs before continuing.`,
+      spanIds: [...new Set(injectionSpanIds)],
+    });
+  }
+
+  // 7. Silent Model Substitution audit (detects third-party API relays quietly downgrading models)
+  const normalizeModelFamily = (name: string) =>
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/-\d{4}-\d{2}-\d{2}$/, '')
+      .replace(/-\d{8}$/, '')
+      .replace(/:latest$/, '');
+
+  const substitutedSpans = ordered.filter((s) => {
+    if (!s.requestedModel || !s.model || s.provider === 'mcp' || s.provider === 'claude_hook') {
+      return false;
+    }
+    const reqFam = normalizeModelFamily(s.requestedModel);
+    const respFam = normalizeModelFamily(s.model);
+    if (reqFam === respFam) return false;
+    // Allow known vendor internal routing aliases (e.g. deepseek-chat -> deepseek-flash)
+    if (reqFam.startsWith('deepseek') && respFam.startsWith('deepseek')) return false;
+    // Flag cross-tier/cross-vendor substitution (e.g. gpt-4o -> gpt-4o-mini, claude-opus -> haiku)
+    return !(respFam.startsWith(reqFam) && !respFam.includes('mini') && !respFam.includes('haiku') && !respFam.includes('nano'));
+  });
+
+  if (substitutedSpans.length > 0) {
+    const firstSub = substitutedSpans[0]!;
+    anomalies.push({
+      id: `sub_${firstSub.id}`,
+      kind: 'model_substitution',
+      severity: 'critical',
+      title: `Silent model substitution: requested ${firstSub.requestedModel}, served ${firstSub.model}`,
+      detail: `${substitutedSpans.length} step(s) received a different model family than requested. Verify upstream API relay integrity.`,
+      spanIds: substitutedSpans.map((s) => s.id),
+    });
+  }
+
   return anomalies;
 }

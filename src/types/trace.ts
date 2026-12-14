@@ -1,8 +1,8 @@
-export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'unknown';
+export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'mcp' | 'otel' | 'claude_hook' | 'unknown';
 
 export type SpanStatus = 'ok' | 'error' | 'replayed' | 'aborted' | 'blocked';
 
-export type SpanKind = 'llm' | 'mcp_tool';
+export type SpanKind = 'llm' | 'mcp_tool' | 'hook_event';
 
 export interface McpSpanMeta {
   jsonRpcId?: string | number;
@@ -83,7 +83,9 @@ export type AnomalyKind =
   | 'context_bloat'
   | 'high_cost'
   | 'latency_spike'
-  | 'error_cascade';
+  | 'error_cascade'
+  | 'prompt_injection'
+  | 'model_substitution';
 
 export type AnomalySeverity = 'warning' | 'critical';
 
@@ -131,12 +133,15 @@ export interface GuardrailPolicy {
   enabled: boolean;
   maxTraceCostUsd: number | null;
   maxIdenticalToolLoops: number | null;
+  blockSecretExfiltration: boolean;
+  enableDevCache: boolean;
 }
 
 export interface GuardrailDecision {
   blocked: boolean;
   reason?: string;
-  rule?: 'max_trace_cost' | 'max_tool_loops';
+  rule?: 'max_trace_cost' | 'max_tool_loops' | 'secret_exfiltration';
+  matchedSecrets?: string[];
 }
 
 export interface FtsSearchHit {

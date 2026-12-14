@@ -6,7 +6,9 @@ import { DEFAULT_GUARDRAIL_POLICY } from '../core/circuit-breaker.js';
 import { analyzeContextXray } from '../core/context-xray.js';
 import { exportTraceToEvalSuite } from '../core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from '../core/exporter.js';
+import { parseClaudeCodeHookEvent } from '../core/hooks.js';
 import { exportTraceToOtlpJson } from '../core/otel-exporter.js';
+import { parseOtlpTracePayload } from '../core/otel-receiver.js';
 import {
   executeParallelModelCompare,
   executeStreamingTimeTravelReplay,
@@ -258,6 +260,35 @@ export class StudioServer {
           ? this.options.proxy.setGuardrails(patch)
           : (this.fallbackGuardrails = { ...this.fallbackGuardrails, ...patch });
         this.sendJson(res, 200, { policy });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/hooks/claude-code') {
+      try {
+        const hookJson = await readJsonBody<Record<string, unknown>>(req);
+        const sid =
+          typeof hookJson.session_id === 'string' ? hookJson.session_id.slice(0, 20) : 'default';
+        const stepIdx = this.store.nextStepIndex(`hook_${sid}`);
+        const span = parseClaudeCodeHookEvent(hookJson, stepIdx);
+        this.store.addSpan(span);
+        this.sendJson(res, 200, { recorded: true, spanId: span.id, traceId: span.traceId });
+      } catch (err) {
+        this.sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/v1/traces') {
+      try {
+        const otlpJson = await readJsonBody<unknown>(req);
+        const ingested = parseOtlpTracePayload(otlpJson);
+        for (const span of ingested) {
+          this.store.addSpan(span);
+        }
+        this.sendJson(res, 200, { partialSuccess: {}, ingestedSpans: ingested.length });
       } catch (err) {
         this.sendJson(res, 400, { error: (err as Error).message });
       }

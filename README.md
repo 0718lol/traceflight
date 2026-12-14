@@ -5,15 +5,21 @@
 [![Runtime Deps](https://img.shields.io/badge/runtime_deps-0-15803d)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.5-3b82f6)](package.json)
 
-**Local-first AI Agent & MCP Flight Recorder, Active Runaway Circuit Breaker, SQLite FTS5 Analytics & Real Time-Travel Debugger.**
+**Local-first AI Agent & MCP Flight Recorder, Outbound DLP Secret Firewall, Active Circuit Breaker, Bidirectional OpenTelemetry & SQLite FTS5 Studio.**
 
 No Docker. No ClickHouse. No cloud lock-in. Zero runtime npm dependencies. Zero fake simulators.
 
-Wrap **Claude Code, Codex, Aider, MCP servers, or any Python/TypeScript Agent** in one command, inspect every streaming token and tool call in a React + Tailwind Studio backed by native **SQLite (WAL + FTS5)**, and **kill runaway loops or budget drains with HTTP 429 before they bill upstream**.
+![TraceFlight SQLite Telemetry Overview](docs/assets/dashboard.png)
+
+![TraceFlight Trace Explorer, Context X-Ray & Active Circuit Breaker](docs/assets/traces.png)
 
 ---
 
-## Quickstart (30 Seconds)
+## Why TraceFlight?
+
+Wrap **Claude Code, Codex, Aider, MCP servers, or any Python/TypeScript Agent** in one command. Inspect every streaming token, reasoning block, and tool call in a React 19 + Tailwind CSS v4 Studio backed by native **SQLite (WAL + FTS5)**, and **stop leaked secrets, runaway tool loops, or budget drains with HTTP 429 before a single byte bills upstream**.
+
+### Quickstart (30 Seconds)
 
 ```bash
 npm install -g traceflight
@@ -21,43 +27,37 @@ npm install -g traceflight
 git clone https://github.com/0718lol/traceflight.git && cd traceflight && npm install && npm run build
 ```
 
-### 1. Wrap any Coding Agent or script in one command (zero code changes)
-
 ```bash
-# Wrap Claude Code with a $0.50 per-trace cap and 3x identical tool-loop kill switch
+# 1. Wrap Claude Code / Codex / any Agent with $0.50 cap, 3x loop killer & DLP secret firewall
 traceflight run --max-cost 0.50 --max-loops 3 -- claude
 
-# Wrap OpenAI Codex or any Python/Node Agent
-traceflight run -- python my_agent.py
-```
+# 2. Or start persistent proxy (:4318) + React Studio UI (:4319)
+traceflight start --max-cost 1.00 --max-loops 3
 
-`traceflight run` boots an ephemeral local streaming proxy, injects `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL`, and `DEEPSEEK_BASE_URL` automatically into your child process, streams full interactive TTY (`stdio: 'inherit'`), and persists every span into `~/.traceflight/traceflight.db`.
+# 3. Using Claude Pro/Max OAuth? Install native Claude Code Hooks in 1 command:
+traceflight hooks install
 
-### 2. Open the React + Tailwind Studio UI or Live Terminal Ticker
-
-```bash
-# Start persistent proxy (:4318) + React Studio UI (:4319)
-traceflight start
-
-# Or watch live spend, TTFT & circuit-breaker kills in your terminal
-traceflight watch
-
-# Already have local Claude Code history? Import ~/.claude/projects/**/*.jsonl read-only:
+# 4. Already have local Claude Code or Codex history? Import into SQLite read-only:
 traceflight import-sessions
+
+# 5. Live terminal ticker of cost, TTFT & circuit-breaker kills:
+traceflight watch
 ```
 
 ---
 
-## Core Architecture (v2.0)
+## Complete Feature Matrix (v2.1)
 
-| Layer | Implementation | Why It Matters |
-| :--- | :--- | :--- |
-| **Streaming Proxy** | Zero-buffering SSE tee (`node:http`/`node:https`), RFC 9112 hop-by-hop hygiene, `StringDecoder('utf8')`, explicit `res.write` → `pause/drain` backpressure, `res.on('close')` upstream abort | **`+0.96 ms` p50 TTFT overhead**, 519 req/s (9,347 SSE chunks/s), prevents slow-client OOM and cancelled-request billing leaks |
-| **Active Circuit Breaker** | Pre-upstream budget cap (`maxTraceCostUsd`) + JSON-key-normalized identical tool-loop kill switch (`maxIdenticalToolLoops`) | Short-circuits runaway loops with HTTP `429` **before** requests hit OpenAI/Anthropic/DeepSeek |
-| **Storage & Search** | Built-in **SQLite (`node:sqlite`, WAL mode)** + **FTS5 full-text search** (`bm25` + `snippet()`) + SQL `GROUP BY` analytics | ACID cross-process concurrency between `run`, `mcp`, `serve-mcp`, `watch`, and `start`; sub-ms full-text search; zero `node-gyp` C++ failures |
-| **MCP Full-Duplex** | Streamable HTTP (`/mcp`), Stdio wrapper (`traceflight mcp -- <cmd>`), and Self-Debugging MCP Server (`traceflight serve-mcp`) | Capture MCP tool calls alongside LLM turns, or let Claude Code / Cursor query TraceFlight autonomously |
-| **Studio UI** | **React 19 + TypeScript + Tailwind CSS v4 + Lucide**, pre-bundled via Vite into `dist/web/` | Commercial-grade dark DevTools workspace with Overview Analytics, FTS5 Trace Explorer, Context X-Ray token bar, Live Streaming SSE Replay, and Live Guardrail controls |
-| **Observability & Evals** | **OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON export** + executable **`traceflight eval`** CI gate | Drop traces straight into Jaeger/Grafana/Langfuse or lock bug fixes into CI |
+| Capability | Implementation |
+| :--- | :--- |
+| **Zero-Buffering Streaming Proxy** | SSE tee forwarding (`node:http`/`node:https`), RFC 9112 hop-by-hop hygiene, `StringDecoder('utf8')`, explicit `res.write` → `pause/drain` backpressure, and `res.on('close')` immediate upstream socket abort (**`+0.96 ms` p50 TTFT overhead**, 519 req/s / 9,347 chunks/s) |
+| **Outbound DLP Secret Firewall** | Blocks outbound prompts containing Private Keys, AWS `AKIA` keys, `sk-ant-*`, `sk-proj-*`, `ghp_*`, Stripe live keys, or DB passwords with HTTP `429` **before leaving localhost** |
+| **Active Runaway Circuit Breaker** | Short-circuits over-budget traces (`--max-cost`) and JSON-key-normalized identical tool-call loops (`--max-loops`) with HTTP `429` before billing upstream |
+| **Security & Integrity Audits** | Auto-detects **Indirect Prompt Injection** inside tool outputs and **Silent Model Substitution** on untrusted third-party relays (without false-positiving on dated snapshots) |
+| **SQLite WAL + FTS5 + Dev Cache** | Built-in `node:sqlite` (zero C++ `node-gyp` errors), ACID cross-process WAL concurrency, `bm25()` + `snippet()` FTS5 full-text search, SQL `GROUP BY` analytics, and optional `--cache` deterministic `$0` dev cache |
+| **MCP Full-Duplex + Claude Hooks** | Intercepts Streamable HTTP (`/mcp`), wraps stdio MCP servers (`traceflight mcp -- <cmd>`), exposes a **Self-Debugging MCP Server** (`traceflight serve-mcp`), and ingests native **Claude Code Hooks** (`POST /api/hooks/claude-code`) |
+| **Bidirectional OpenTelemetry** | Receives standard OTLP/JSON (`POST /v1/traces` via `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`) AND exports OTel GenAI (`gen_ai.*`) OTLP JSON |
+| **Real Time-Travel Replay & A/B Arena** | Replays captured steps against real upstream APIs over live SSE (preserving `tools` schemas & `requestedModel`), computes line diffs & telemetry deltas, and compares candidate models in parallel |
 
 ---
 
@@ -74,28 +74,12 @@ Reproducible benchmark (`npm run bench`, Node v24.9.0, 150 concurrent SSE stream
 
 ---
 
-## Self-Debugging MCP Server (Claude Code / Cursor)
-
-Add [`examples/claude-code-mcp.json`](examples/claude-code-mcp.json) to your MCP config so your Coding Agent can inspect its own failures, run Context X-Ray, and replay steps:
-
-```json
-{
-  "mcpServers": {
-    "traceflight": {
-      "command": "traceflight",
-      "args": ["serve-mcp"]
-    }
-  }
-}
-```
-
----
-
 ## CLI Reference
 
 ```bash
-traceflight start [--proxy-port 4318] [--ui-port 4319] [--max-cost 0.50] [--max-loops 3]
-traceflight run   [--max-cost 0.50] [--max-loops 3] -- <command> [args...]
+traceflight start [--proxy-port 4318] [--ui-port 4319] [--max-cost 0.50] [--max-loops 3] [--cache]
+traceflight run   [--max-cost 0.50] [--max-loops 3] [--cache] -- <command> [args...]
+traceflight hooks install [--ui-port 4319] [--print]
 traceflight watch [--db ~/.traceflight/traceflight.db]
 traceflight import-sessions [--db ~/.traceflight/traceflight.db]
 traceflight serve-mcp [--db ~/.traceflight/traceflight.db]
@@ -104,8 +88,6 @@ traceflight eval  <suite.json> [--json]
 traceflight stats [--json]
 traceflight export <traceId> --format markdown|otlp|eval|test
 ```
-
----
 
 ## Development & Verification
 
@@ -116,7 +98,7 @@ npm test
 npm pack --dry-run
 ```
 
-Read the architecture trade-offs in [docs/RFC-001-architecture.md](docs/RFC-001-architecture.md).
+Architecture & engineering trade-offs: [docs/RFC-001-architecture.md](docs/RFC-001-architecture.md).
 
 ## License
 

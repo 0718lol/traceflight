@@ -9,7 +9,11 @@ import type { AnalyticsSummary, GuardrailPolicy, TraceSummary } from './types';
 type ViewKey = 'overview' | 'traces' | 'guardrails';
 
 export function App() {
-  const [view, setView] = useState<ViewKey>('overview');
+  const initialView = (() => {
+    const v = new URLSearchParams(window.location.search).get('view');
+    return v === 'traces' || v === 'guardrails' ? v : 'overview';
+  })();
+  const [view, setView] = useState<ViewKey>(initialView);
   const [live, setLive] = useState(true);
   const [proxyPort, setProxyPort] = useState(4318);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
@@ -18,6 +22,8 @@ export function App() {
     enabled: false,
     maxTraceCostUsd: 1.0,
     maxIdenticalToolLoops: 3,
+    blockSecretExfiltration: true,
+    enableDevCache: false,
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -43,8 +49,9 @@ export function App() {
     void refreshAll();
   }, [refreshAll]);
 
-  // Live SSE updates from SQLite WAL & Proxy
+  // Live SSE updates from SQLite WAL & Proxy (skip persistent stream when ?live=0)
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('live') === '0') return;
     const es = new EventSource('/api/events');
     es.addEventListener('connected', () => setLive(true));
     es.addEventListener('span', () => void refreshAll());
@@ -65,7 +72,7 @@ export function App() {
             />
             <span className="text-sm font-bold tracking-tight text-white">TraceFlight</span>
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-              v2.0 · SQLite FTS5
+              v2.1 · SQLite FTS5
             </span>
           </div>
 
