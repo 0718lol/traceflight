@@ -4,6 +4,14 @@
   "description": "Local-first AI Agent & MCP Flight Recorder, Outbound DLP Secret Firewall, Active Circuit Breaker, Claude Code Hooks, OTLP Receiver & SQLite FTS5 Studio",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0718lol/traceflight.git"
+  },
+  "homepage": "https://github.com/0718lol/traceflight#readme",
+  "bugs": {
+    "url": "https://github.com/0718lol/traceflight/issues"
+  },
   "engines": {
     "node": ">=22.5.0"
   },
