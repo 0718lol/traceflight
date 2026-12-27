@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { exportTraceToEvalSuite, runEvalSuite, type EvalSuite } from './core/eval-runner.js';
 import { exportTraceToMarkdown, exportTraceToRegressionTest } from './core/exporter.js';
 import { buildClaudeCodeHooksConfig } from './core/hooks.js';
@@ -33,6 +34,25 @@ interface CliFlags {
   cache: boolean;
   printOnly: boolean;
 }
+
+function readPkgVersion(): string {
+  for (const rel of ['../../package.json', '../package.json']) {
+    try {
+      const pkgPath = fileURLToPath(new URL(rel, import.meta.url));
+      if (existsSync(pkgPath)) {
+        const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+        if (typeof parsed.version === 'string' && parsed.version.trim()) {
+          return parsed.version.trim();
+        }
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return '0.0.0';
+}
+
+const PKG_VERSION = readPkgVersion();
 
 function defaultDbPath(): string {
   return process.env.TRACEFLIGHT_DB ?? join(homedir(), '.traceflight', 'traceflight.db');
@@ -123,7 +143,7 @@ function buildGuardrails(flags: CliFlags): Partial<GuardrailPolicy> {
 
 function printHelp(): void {
   console.log(`
-TraceFlight v2.0 — Local-first AI Agent & MCP Flight Recorder (SQLite WAL + FTS5)
+TraceFlight v${PKG_VERSION} — Local-first AI Agent & MCP Flight Recorder (SQLite WAL + FTS5)
 
 Usage:
   traceflight start [options]                     Start streaming proxy + React Studio UI
@@ -175,7 +195,7 @@ async function runServer(flags: CliFlags): Promise<void> {
   const g = proxy.getGuardrails();
 
   console.log(`
-  TraceFlight v2.0 (SQLite WAL + FTS5)
+  TraceFlight v${PKG_VERSION} (SQLite WAL + FTS5)
 
   Studio UI        ->  http://${boundStudio.host}:${boundStudio.port}
   LLM / MCP Proxy  ->  http://${boundProxy.host}:${boundProxy.port}
@@ -279,6 +299,11 @@ async function main(): Promise<void> {
 
   if (flags.command === '--help' || flags.command === '-h' || flags.command === 'help') {
     printHelp();
+    return;
+  }
+
+  if (flags.command === '--version' || flags.command === '-v' || flags.command === 'version') {
+    console.log(`traceflight v${PKG_VERSION}`);
     return;
   }
 
