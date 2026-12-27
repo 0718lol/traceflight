@@ -1,6 +1,7 @@
 # TraceFlight
 
 [![CI](https://github.com/0718lol/traceflight/actions/workflows/ci.yml/badge.svg)](https://github.com/0718lol/traceflight/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/traceflight)](https://www.npmjs.com/package/traceflight)
 [![Release](https://img.shields.io/github/v/release/0718lol/traceflight)](https://github.com/0718lol/traceflight/releases)
 [![Runtime Deps](https://img.shields.io/badge/runtime_deps-0-15803d)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.5-3b82f6)](package.json)
